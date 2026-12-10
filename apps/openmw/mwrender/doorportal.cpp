@@ -15,14 +15,19 @@
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loaddoor.hpp>
+#include <components/esm3/loadligh.hpp>
 #include <components/misc/convert.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/depth.hpp>
+#include <components/sceneutil/lightcommon.hpp>
+#include <components/sceneutil/lightmanager.hpp>
+#include <components/sceneutil/lightutil.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
+#include "../mwworld/livecellref.hpp"
 
 #include "vismask.hpp"
 
@@ -289,6 +294,7 @@ namespace MWRender
         root->addChild(room);
 
         int objectCount = 0;
+        int lightCount = 0;
         interior.forEachConst([&](const MWWorld::ConstPtr& ptr) {
             if (ptr == exitDoor || !ptr.getRefData().isEnabled())
                 return true;
@@ -301,9 +307,17 @@ namespace MWRender
 
             osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(
                 makeObjectMatrix(ptr.getRefData().getPosition(), ptr.getCellRef().getScale()));
+            // Lit by the lights around it, including the interior's own lights added below.
+            transform->addCullCallback(new SceneUtil::LightListCallback);
             try
             {
                 sceneManager.getInstance(model, transform);
+                if (ptr.getType() == ESM::Light::sRecordId)
+                {
+                    SceneUtil::addLight(transform, SceneUtil::LightCommon(*ptr.get<ESM::Light>()->mBase),
+                        Mask_Lighting, false);
+                    ++lightCount;
+                }
             }
             catch (const std::exception& e)
             {
@@ -321,7 +335,7 @@ namespace MWRender
         mInterior = &interior;
 
         Log(Debug::Info) << "DoorPortal: showing " << interior.getCell()->getDisplayName() << " (" << objectCount
-                         << " objects) through door " << door.getCellRef().getRefId() << " at "
+                         << " objects, " << lightCount << " lights) through door " << door.getCellRef().getRefId() << " at "
                          << door.getRefData().getPosition().asVec3() << ", outside spot "
                          << exitDoor.getCellRef().getDoorDest().asVec3() << " facing "
                          << osg::RadiansToDegrees(exitDoor.getCellRef().getDoorDest().rot[2]);
