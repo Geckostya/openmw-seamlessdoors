@@ -61,6 +61,10 @@ namespace MWRender
         const osg::Vec3f& getDoorwayCenter() const { return mDoorwayCenter; }
         const osg::Vec3f& getInwardNormal() const { return mInwardNormal; }
         float getDoorwayHalfWidth() const { return mDoorwayHalfWidth; }
+        /// How far the door's street side and inner side are from the doorway centre along the inward normal
+        /// (negative and positive). Round organic doors are thick.
+        float getDoorwayOuterFace() const { return mDoorwayOuterFace; }
+        float getDoorwayInnerFace() const { return mDoorwayInnerFace; }
 
     private:
         bool build(const MWWorld::Ptr& door, MWWorld::CellStore& interior);
@@ -76,6 +80,8 @@ namespace MWRender
         osg::Vec3f mDoorwayCenter;
         osg::Vec3f mInwardNormal;
         float mDoorwayHalfWidth = 0.f;
+        float mDoorwayOuterFace = 0.f;
+        float mDoorwayInnerFace = 0.f;
     };
 }
 

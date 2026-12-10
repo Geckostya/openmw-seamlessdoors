@@ -11,6 +11,7 @@
 #include <osg/Group>
 #include <osg/io_utils>
 #include <osg/MatrixTransform>
+#include <osg/PolygonOffset>
 #include <osg/Stencil>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/RenderStage>
@@ -107,6 +108,10 @@ namespace MWRender
             stateSet->setAttributeAndModes(new osg::ColorMask(false, false, false, false), sForced);
             stateSet->setAttributeAndModes(
                 new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0.0, 1.0, false), sForced);
+            // The mask is the door's own mesh, drawn a second time: pull it a little towards the camera so that
+            // it is not lost to depth fighting with the door drawn in the scene.
+            const float sign = SceneUtil::AutoDepth::isReversed() ? 1.f : -1.f;
+            stateSet->setAttributeAndModes(new osg::PolygonOffset(sign * 1.f, sign * 4.f), sForced);
 
             osg::ref_ptr<osg::Stencil> stencil = new osg::Stencil;
             stencil->setFunction(osg::Stencil::ALWAYS, sStencilRef, ~0u);
@@ -275,9 +280,45 @@ namespace MWRender
             const osg::Quat interiorRotation = Misc::Convert::makeOsgQuat(exitDoor.getCellRef().getPosition());
 
             // Interior -> exit door's local frame -> turned around -> exterior door's frame -> world.
-            mInteriorToExterior = osg::Matrix::translate(-interiorAnchor)
-                * osg::Matrix::rotate(interiorRotation.inverse()) * osg::Matrix::rotate(osg::PI, osg::Vec3f(0, 0, 1))
-                * osg::Matrix::rotate(exteriorRotation) * osg::Matrix::translate(exteriorAnchor);
+            osg::Matrix rotation = osg::Matrix::rotate(interiorRotation.inverse())
+                * osg::Matrix::rotate(osg::PI, osg::Vec3f(0, 0, 1)) * osg::Matrix::rotate(exteriorRotation);
+
+            // The two doors are often different models whose leaves face different local axes, so the rotations
+            // alone can be off by a quarter or half turn. The spots the doors put the player on are in front of
+            // each door: turn by the multiple of 90 degrees that makes the inside spot lie inwards of the street
+            // door.
+            auto horizontal = [](osg::Vec3f v) {
+                v.z() = 0.f;
+                v.normalize();
+                return v;
+            };
+            const osg::Vec3f insideDir = horizontal(door.getCellRef().getDoorDest().asVec3() - interiorAnchor);
+            const osg::Vec3f outsideDir = horizontal(exteriorAnchor - exitDoor.getCellRef().getDoorDest().asVec3());
+            if (insideDir.length2() > 0.5f && outsideDir.length2() > 0.5f)
+            {
+                int bestTurn = 0;
+                float bestDot = -2.f;
+                for (int turn = 0; turn < 4; ++turn)
+                {
+                    const osg::Matrix candidate
+                        = rotation * osg::Matrix::rotate(turn * osg::PI_2, osg::Vec3f(0, 0, 1));
+                    const float dot = osg::Matrix::transform3x3(insideDir, candidate) * outsideDir;
+                    if (dot > bestDot)
+                    {
+                        bestDot = dot;
+                        bestTurn = turn;
+                    }
+                }
+                if (bestTurn != 0)
+                {
+                    rotation = rotation * osg::Matrix::rotate(bestTurn * osg::PI_2, osg::Vec3f(0, 0, 1));
+                    Log(Debug::Info) << "DoorPortal: turning the interior by " << bestTurn * 90
+                                     << " degrees to match the doors' arrival spots";
+                }
+            }
+
+            mInteriorToExterior
+                = osg::Matrix::translate(-interiorAnchor) * rotation * osg::Matrix::translate(exteriorAnchor);
 
             doorBounds = getLocalBounds(sceneManager, door.getClass().getCorrectedModel(door));
         }
@@ -299,26 +340,48 @@ namespace MWRender
                 = makeObjectMatrix(door.getCellRef().getPosition(), door.getCellRef().getScale());
             mDoorwayCenter = osg::Vec3f(doorBounds.center().x(), doorBounds.center().y(), doorBounds.zMin())
                 * doorMatrix;
-            // Where the door leads, seen from the street, is on the inner side.
-            osg::Vec3f inward = (door.getCellRef().getDoorDest().asVec3() * mInteriorToExterior) - mDoorwayCenter;
+            // The spot the exit door puts the player on is in front of the door, on the street side. Where the
+            // door leads to inside is a worse guide: stairs often turn right behind the door.
+            osg::Vec3f inward = mDoorwayCenter - exitDoor.getCellRef().getDoorDest().asVec3();
             inward.z() = 0.f;
             if (inward.normalize() == 0.f)
-                return false;
+            {
+                inward = (door.getCellRef().getDoorDest().asVec3() * mInteriorToExterior) - mDoorwayCenter;
+                inward.z() = 0.f;
+                if (inward.normalize() == 0.f)
+                    return false;
+            }
             mInwardNormal = inward;
             const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ mInwardNormal;
             mDoorwayHalfWidth = 0.f;
+            mDoorwayOuterFace = 0.f;
+            mDoorwayInnerFace = 0.f;
             for (unsigned int i = 0; i < 8; ++i)
-                mDoorwayHalfWidth = std::max(
-                    mDoorwayHalfWidth, std::abs((doorBounds.corner(i) * doorMatrix - mDoorwayCenter) * lateral));
+            {
+                const osg::Vec3f corner = doorBounds.corner(i) * doorMatrix - mDoorwayCenter;
+                mDoorwayHalfWidth = std::max(mDoorwayHalfWidth, std::abs(corner * lateral));
+                mDoorwayOuterFace = std::min(mDoorwayOuterFace, corner * mInwardNormal);
+                mDoorwayInnerFace = std::max(mDoorwayInnerFace, corner * mInwardNormal);
+            }
         }
-        // A little thicker than the leaf so that its faces are never hidden by the leaf itself.
-        doorBounds.xMin() -= 1.f;
-        doorBounds.yMin() -= 1.f;
-        doorBounds.xMax() += 1.f;
-        doorBounds.yMax() += 1.f;
+        // The opening is where the door leaf is seen: its own mesh is the mask, so the opening never shows where
+        // the leaf is hidden, e.g. by a wall at the building's corner. Its bounding box is the fallback.
         osg::ref_ptr<osg::MatrixTransform> doorTransform = new osg::MatrixTransform(
             makeObjectMatrix(door.getCellRef().getPosition(), door.getCellRef().getScale()));
-        doorTransform->addChild(makeBox(doorBounds));
+        try
+        {
+            sceneManager.getInstance(door.getClass().getCorrectedModel(door), doorTransform);
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "DoorPortal: using the door's box, its mesh failed to load: " << e.what();
+            doorTransform->removeChildren(0, doorTransform->getNumChildren());
+            doorBounds.xMin() -= 1.f;
+            doorBounds.yMin() -= 1.f;
+            doorBounds.xMax() += 1.f;
+            doorBounds.yMax() += 1.f;
+            doorTransform->addChild(makeBox(doorBounds));
+        }
 
         osg::ref_ptr<osg::Group> mask = new osg::Group;
         mask->setName("Door Portal Stencil");
@@ -335,7 +398,9 @@ namespace MWRender
         osg::ref_ptr<osg::MatrixTransform> room = new osg::MatrixTransform(mInteriorToExterior);
         room->setName("Door Portal Interior");
         room->setStateSet(makeInteriorStateSet());
-        room->addCullCallback(new InteriorSunCallback(*interior.getCell(), mInteriorToExterior));
+        // A quasi-exterior (e.g. Ald-ruhn's Manor District) has sky and weather: it is lit like the street.
+        if (!interior.getCell()->isQuasiExterior())
+            room->addCullCallback(new InteriorSunCallback(*interior.getCell(), mInteriorToExterior));
         root->addChild(room);
 
         int objectCount = 0;
