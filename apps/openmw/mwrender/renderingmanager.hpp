@@ -102,6 +102,8 @@ namespace MWRender
     class Camera;
     class Water;
     class DoorPortal;
+    struct DoorPortalLook;
+    struct WeatherResult;
     class TerrainStorage;
     class LandManager;
     class NavMesh;
@@ -166,10 +168,18 @@ namespace MWRender
         void addCell(const MWWorld::CellStore* store);
         void removeCell(const MWWorld::CellStore* store);
 
-        /// Show @a interior through the opening of the load door @a door (prototype, see DoorPortal).
-        /// An empty door or a null interior hides the portal.
-        void setDoorPortal(const MWWorld::Ptr& door, MWWorld::CellStore* interior);
+        /// Show the space behind the load door @a door through its doorway (prototype, see DoorPortal): @a destination
+        /// is the cell it leads to, @a farCells the cells to draw. An empty door or a null destination hides the portal.
+        void setDoorPortal(
+            const MWWorld::Ptr& door, MWWorld::CellStore* destination, const std::vector<MWWorld::CellStore*>& farCells);
+        void setDoorPortalOpen(bool open);
+        void setDoorPortalLook(const DoorPortalLook& look);
         const DoorPortal& getDoorPortal() const { return *mDoorPortal; }
+
+        /// How an interior is lit and fogged once the player is in it.
+        DoorPortalLook makeInteriorPortalLook(const MWWorld::Cell& cell) const;
+        /// How the outdoors is lit and fogged by @a weather, the sunlight travelling along @a sunDirection.
+        DoorPortalLook makeExteriorPortalLook(const WeatherResult& weather, const osg::Vec3f& sunDirection) const;
 
         void enableTerrain(bool enable, ESM::RefId worldspace);
 

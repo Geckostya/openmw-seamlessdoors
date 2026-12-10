@@ -1,5 +1,7 @@
 #include "door.hpp"
 
+#include <cmath>
+
 #include <MyGUI_TextIterator.h>
 #include <MyGUI_UString.h>
 
@@ -181,7 +183,8 @@ namespace MWClass
                 return action;
             }
 
-            if (ptr.getCellRef().getTeleport())
+            // A seamless door is opened and walked through, like an ordinary door, instead of teleporting.
+            if (ptr.getCellRef().getTeleport() && !MWBase::Environment::get().getWorld()->isSeamlessDoor(ptr))
             {
                 if (actor == MWMechanics::getPlayer()
                     && MWBase::Environment::get().getWorld()->getDistanceToFocusObject()
@@ -204,7 +207,9 @@ namespace MWClass
                 std::unique_ptr<MWWorld::Action> action = std::make_unique<MWWorld::ActionDoor>(ptr);
                 const auto doorState = getDoorState(ptr);
                 bool opening = true;
-                float doorRot = ptr.getRefData().getPosition().rot[2] - ptr.getCellRef().getPosition().rot[2];
+                // Seamless doors may turn either way.
+                float doorRot
+                    = std::abs(ptr.getRefData().getPosition().rot[2] - ptr.getCellRef().getPosition().rot[2]);
                 if (doorState == MWWorld::DoorState::Opening)
                     opening = false;
                 if (doorState == MWWorld::DoorState::Idle && doorRot != 0)
@@ -334,7 +339,7 @@ namespace MWClass
 
     void Door::setDoorState(const MWWorld::Ptr& ptr, MWWorld::DoorState state) const
     {
-        if (ptr.getCellRef().getTeleport())
+        if (ptr.getCellRef().getTeleport() && !MWBase::Environment::get().getWorld()->isSeamlessDoor(ptr))
             throw std::runtime_error("load doors can't be moved");
 
         ensureCustomData(ptr);

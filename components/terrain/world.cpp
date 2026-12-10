@@ -2,6 +2,7 @@
 
 #include <osg/Camera>
 #include <osg/Group>
+#include <osg/MatrixTransform>
 
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
@@ -109,6 +110,21 @@ namespace Terrain
             mCellBorder->createCellBorderGeometry(x, y);
 
         mLoadedCells.insert(std::pair<int, int>(x, y));
+    }
+
+    osg::ref_ptr<osg::Node> World::createCellNode(int x, int y)
+    {
+        if (mChunkManager == nullptr)
+            return nullptr;
+        const osg::Vec2f center(x + 0.5f, y + 0.5f);
+        osg::ref_ptr<osg::Node> chunk = mChunkManager->getChunk(1.f, center, 0, 0, false, osg::Vec3f(), true);
+        if (chunk == nullptr)
+            return nullptr;
+        const float cellWorldSize = mStorage->getCellWorldSize(mWorldspace);
+        osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(
+            osg::Matrix::translate(center.x() * cellWorldSize, center.y() * cellWorldSize, 0.f));
+        transform->addChild(chunk);
+        return transform;
     }
 
     void World::unloadCell(int x, int y)

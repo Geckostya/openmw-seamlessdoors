@@ -14,6 +14,7 @@
 
 #include "../mwbase/world.hpp"
 #include "../mwphysics/raycasting.hpp"
+#include "../mwrender/doorportal.hpp"
 
 #include "contentloader.hpp"
 #include "esmstore.hpp"
@@ -63,6 +64,7 @@ namespace MWRender
     class Animation;
     class Camera;
     class PostProcessor;
+    struct WeatherResult;
 }
 
 namespace ToUTF8
@@ -139,6 +141,10 @@ namespace MWWorld
         std::map<MWWorld::Ptr, MWWorld::DoorState> mDoorStates;
         ///< only holds doors that are currently moving. 1 = opening, 2 = closing
 
+        /// Seamless doors that started opening from shut: the way they turn (+1 or -1), chosen to swing towards the
+        /// player. Once open, the way is read from the door's turn.
+        std::map<MWWorld::Ptr, MWRender::DoorSwing> mDoorSwings;
+
         uint32_t mRandomSeed{};
         bool mIdsRebuilt{};
 
@@ -161,6 +167,14 @@ namespace MWWorld
         void PCDropped(const Ptr& item);
 
         bool rotateDoor(const Ptr door, DoorState state, float duration);
+        /// +1 or -1: the way @a door turns as it opens.
+        float getDoorSwingSign(const Ptr& door) const;
+
+        /// The hinge @a door turns about, if it is a seamless door that has one.
+        const MWRender::DoorSwing* getDoorSwing(const Ptr& door);
+
+        /// Turns @a door to @a rotZ, about its hinge if it is a seamless door with one.
+        void turnDoorTo(const Ptr& door, float rotZ);
 
         void processDoors(float duration);
         ///< Run physics simulation and modify \a world accordingly.
@@ -484,6 +498,16 @@ namespace MWWorld
         /// @param state see MWClass::setDoorState
         /// @note throws an exception when invoked on a teleport door
         void activateDoor(const MWWorld::Ptr& door, MWWorld::DoorState state) override;
+
+        bool isSeamlessDoor(const MWWorld::ConstPtr& door) const override;
+
+        /// Seamless doors: put @a door open (its leaf swung towards @a towards) or shut at once, also in a cell that
+        /// isn't active (the far side of a door the player opened).
+        void setDoorOpenAt(const Ptr& door, bool open, const osg::Vec3f& towards);
+        bool isDoorShut(const ConstPtr& door) const;
+
+        /// The outdoor light worked out from the weather, also while the player is inside.
+        MWRender::WeatherResult getExteriorLight(osg::Vec3f& sunDirection) const;
 
         void getActorsStandingOn(const MWWorld::ConstPtr& object,
             std::vector<MWWorld::Ptr>& actors) override; ///< get a list of actors standing on \a object

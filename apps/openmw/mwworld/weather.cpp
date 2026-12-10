@@ -877,36 +877,10 @@ namespace MWWorld
         else
             mRendering.getSkyManager()->sunEnable();
 
-        // Update the sun direction.  Run it east to west at a fixed angle from overhead.
-        // The sun's speed at day and night may differ, since mSunriseTime and mNightStart
-        // mark when the sun is level with the horizon.
+        // Update the sun direction.
         {
-            // Shift times into a 24-hour window beginning at mSunriseTime...
-            float adjustedHour = time.getHour();
-            float adjustedNightStart = mTimeSettings.mNightStart;
-            if (time.getHour() < mSunriseTime)
-                adjustedHour += 24.f;
-            if (mTimeSettings.mNightStart < mSunriseTime)
-                adjustedNightStart += 24.f;
-
-            const bool isNight = adjustedHour >= adjustedNightStart;
-            const float dayDuration = adjustedNightStart - mSunriseTime;
-            const float nightDuration = 24.f - dayDuration;
-
-            float orbit;
-            if (!isNight)
-            {
-                float t = (adjustedHour - mSunriseTime) / dayDuration;
-                orbit = 1.f - 2.f * t;
-            }
-            else
-            {
-                float t = (adjustedHour - adjustedNightStart) / nightDuration;
-                orbit = 2.f * t - 1.f;
-            }
-
-            // Hardcoded constant from Morrowind
-            const osg::Vec3f sunDir(-400.f * orbit, 75.f, -100.f);
+            bool isNight = false;
+            const osg::Vec3f sunDir = calculateSunDirection(time.getHour(), isNight);
             mRendering.setSunDirection(sunDir);
             mRendering.setNight(isNight);
         }
@@ -1263,6 +1237,46 @@ namespace MWWorld
         }
         if (mTransitionFactor > 0.f && !mWeatherStore->search(mCurrentWeather))
             mTransitionFactor = 0.f;
+    }
+
+    osg::Vec3f WeatherManager::calculateSunDirection(float hour, bool& isNight) const
+    {
+        // Run the sun east to west at a fixed angle from overhead. The sun's speed at day and night may differ,
+        // since mSunriseTime and mNightStart mark when the sun is level with the horizon.
+        // Shift times into a 24-hour window beginning at mSunriseTime...
+        float adjustedHour = hour;
+        float adjustedNightStart = mTimeSettings.mNightStart;
+        if (hour < mSunriseTime)
+            adjustedHour += 24.f;
+        if (mTimeSettings.mNightStart < mSunriseTime)
+            adjustedNightStart += 24.f;
+
+        isNight = adjustedHour >= adjustedNightStart;
+        const float dayDuration = adjustedNightStart - mSunriseTime;
+        const float nightDuration = 24.f - dayDuration;
+
+        float orbit;
+        if (!isNight)
+        {
+            float t = (adjustedHour - mSunriseTime) / dayDuration;
+            orbit = 1.f - 2.f * t;
+        }
+        else
+        {
+            float t = (adjustedHour - adjustedNightStart) / nightDuration;
+            orbit = 2.f * t - 1.f;
+        }
+
+        // Hardcoded constant from Morrowind
+        return osg::Vec3f(-400.f * orbit, 75.f, -100.f);
+    }
+
+    MWRender::WeatherResult WeatherManager::getExteriorLight(const TimeStamp& time, osg::Vec3f& sunDirection) const
+    {
+        bool isNight = false;
+        sunDirection = calculateSunDirection(time.getHour(), isNight);
+        // Paused: no thunder strikes are rolled and nothing changes.
+        return calculateWeatherResult(time.getHour(), 0.f, true);
     }
 
     MWRender::WeatherResult WeatherManager::calculateWeatherResult(

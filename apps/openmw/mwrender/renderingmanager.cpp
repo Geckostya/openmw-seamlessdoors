@@ -299,7 +299,10 @@ namespace MWRender
         mPathgrid = std::make_unique<Pathgrid>(mRootNode);
 
         mObjects = std::make_unique<Objects>(mResourceSystem, sceneRoot, unrefQueue);
-        mDoorPortal = std::make_unique<DoorPortal>(sceneRoot, mResourceSystem);
+        mDoorPortal = std::make_unique<DoorPortal>(
+            sceneRoot, mResourceSystem, [this](ESM::RefId worldspace, int x, int y) -> osg::ref_ptr<osg::Node> {
+                return getWorldspaceChunkMgr(worldspace).mTerrain->createCellNode(x, y);
+            });
 
         if (getenv("OPENMW_DONT_PRECOMPILE") == nullptr)
         {
@@ -646,9 +649,60 @@ namespace MWRender
             mTerrain->loadCell(store->getCell()->getGridX(), store->getCell()->getGridY());
         }
     }
-    void RenderingManager::setDoorPortal(const MWWorld::Ptr& door, MWWorld::CellStore* interior)
+    void RenderingManager::setDoorPortal(
+        const MWWorld::Ptr& door, MWWorld::CellStore* destination, const std::vector<MWWorld::CellStore*>& farCells)
     {
-        mDoorPortal->set(door, interior);
+        mDoorPortal->set(door, destination, farCells);
+    }
+
+    void RenderingManager::setDoorPortalOpen(bool open)
+    {
+        mDoorPortal->setOpen(open);
+    }
+
+    void RenderingManager::setDoorPortalLook(const DoorPortalLook& look)
+    {
+        mDoorPortal->setLook(look);
+    }
+
+    DoorPortalLook RenderingManager::makeInteriorPortalLook(const MWWorld::Cell& cell) const
+    {
+        DoorPortalLook look;
+        look.mAmbient = getCellAmbientColour(cell);
+        look.mSunDiffuse = SceneUtil::colourFromRGB(cell.getMood().mDirectionalColor);
+        look.mSunSpecular = look.mSunDiffuse;
+        // The same (nonsensical) direction the engine lights interiors from.
+        look.mSunPosition = osg::Vec4f(-1.f, osg::DegreesToRadians(45.f), osg::DegreesToRadians(45.f), 0.f);
+        FogManager fog;
+        fog.configure(mViewDistance, cell);
+        look.mFogColor = fog.getFogColor(false);
+        look.mFogStart = fog.getFogStart(false);
+        look.mFogEnd = fog.getFogEnd(false);
+        look.mBackground = look.mFogColor;
+        return look;
+    }
+
+    DoorPortalLook RenderingManager::makeExteriorPortalLook(
+        const WeatherResult& weather, const osg::Vec3f& sunDirection) const
+    {
+        DoorPortalLook look;
+        look.mAmbient = weather.mAmbientColor;
+        look.mSunDiffuse = weather.mSunColor;
+        look.mSunSpecular = weather.mSunColor;
+        // As setSunDirection() places the sunlight.
+        osg::Vec3f position = -sunDirection;
+        position.z() = 400.f - std::abs(position.x());
+        const osg::Vec3f sunlightPos = Settings::shaders().mMatchSunlightToSun ? position : -sunDirection;
+        look.mSunPosition = osg::Vec4f(sunlightPos, 0.f);
+        FogManager fog;
+        fog.configure(mViewDistance, weather.mFogDepth, 1.f, weather.mDLFogFactor, weather.mDLFogOffset / 100.0f,
+            weather.mFogColor);
+        look.mFogColor = fog.getFogColor(false);
+        look.mFogStart = fog.getFogStart(false);
+        look.mFogEnd = fog.getFogEnd(false);
+        // No sky is drawn through the doorway: the horizon's colour, which the street fades into, stands in for it.
+        look.mBackground = look.mFogColor;
+        return look;
     }
 
     void RenderingManager::removeCell(const MWWorld::CellStore* store)
@@ -1094,8 +1148,9 @@ namespace MWRender
         mIntersectionVisitor->setReferenceEyePointCoordinateFrame(osgUtil::Intersector::VIEW);
 
         unsigned int mask = ~0u;
+        // Not the space drawn behind a door either: it is a picture, nothing there can be hit or used.
         mask &= ~(Mask_RenderToTexture | Mask_Sky | Mask_Debug | Mask_Effect | Mask_Water | Mask_SimpleWater
-            | Mask_Groundcover);
+            | Mask_Groundcover | Mask_DoorPortal);
         if (ignorePlayer)
             mask &= ~(Mask_Player);
         if (ignoreActors)

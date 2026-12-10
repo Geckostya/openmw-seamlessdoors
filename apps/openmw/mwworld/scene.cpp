@@ -39,13 +39,18 @@
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwbase/inputmanager.hpp"
 #include "../mwbase/world.hpp"
+
+#include "../mwinput/actions.hpp"
+
 
 #include "../mwrender/camera.hpp"
 #include "../mwrender/doorportal.hpp"
 #include "../mwrender/landmanager.hpp"
 #include "../mwrender/postprocessor.hpp"
 #include "../mwrender/renderingmanager.hpp"
+#include "../mwrender/skyutil.hpp"
 
 #include "../mwphysics/actor.hpp"
 #include "../mwphysics/heightfield.hpp"
@@ -371,123 +376,170 @@ namespace MWWorld
 
         mPreloader->updateCache(mRendering.getReferenceTime());
         preloadCells(duration);
-        updateDoorPortal();
+        runDoorPortalDebug();
+        updateDoorPortal(duration);
     }
 
-    void Scene::updateDoorPortal()
+    namespace
     {
-        // OPENMW_DOOR_PORTAL=0 turns the prototype off, e.g. to compare screenshots.
-        static const bool enabled = [] {
-            const char* value = std::getenv("OPENMW_DOOR_PORTAL");
-            return value == nullptr || std::string_view(value) != "0";
-        }();
-        constexpr float maxDistance = 2048.f;
+        // Debug runs: frames since start, and the frame of the last walk through a door.
+        int sDebugFrame = 0;
+        int sDebugWalkFrame = -1;
 
-        static const bool debug = std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr;
-        if (debug)
+        bool isDoorPortalEnabled()
         {
-            static int frame = 0;
-            ++frame;
-            // OPENMW_DOOR_PORTAL_HOUR="22" and OPENMW_DOOR_PORTAL_WEATHER="4" (0 clear .. 9 blizzard) set the
-            // time of day and the current region's weather, both without a transition.
-            if (frame == 60)
-            {
-                if (const char* hour = std::getenv("OPENMW_DOOR_PORTAL_HOUR"))
-                {
-                    const float current = mWorld.getTimeStamp().getHour();
-                    const float target = static_cast<float>(std::atof(hour));
-                    mWorld.advanceTime(std::fmod(target - current + 24.f, 24.f), false);
-                }
-                if (const char* weather = std::getenv("OPENMW_DOOR_PORTAL_WEATHER"))
-                {
-                    const ESM::RefId region = mWorld.getPlayerPtr().getCell()->getCell()->getRegion();
-                    mWorld.changeWeather(region, ESM::Weather::indexToRefId(std::atoi(weather)));
-                    mWorld.advanceTime(0, false);
-                }
-            }
-            // OPENMW_DOOR_PORTAL_SNAP="N" puts the player in front of the N-th closest load door to an interior.
-            if (frame == 180)
-            {
-                if (const char* snap = std::getenv("OPENMW_DOOR_PORTAL_SNAP"))
-                {
-                    const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
-                    std::vector<std::pair<float, Ptr>> doors;
-                    for (CellStore* cellStore : mActiveCells)
-                    {
-                        cellStore->forEachType<ESM::Door>([&](const Ptr& door) {
-                            if (door.getCellRef().getTeleport() && door.getRefData().getBaseNode() != nullptr
-                                && !door.getCellRef().isLocked() && door.getCellRef().getTrap().empty())
-                            {
-                                const CellStore* dest = mWorld.getWorldModel().findCell(door.getCellRef().getDestCell());
-                                if (dest != nullptr && !dest->getCell()->isExterior())
-                                    doors.emplace_back(
-                                        (door.getRefData().getPosition().asVec3() - playerPos).length2(), door);
-                            }
-                            return true;
-                        });
-                    }
-                    std::sort(doors.begin(), doors.end(),
-                        [](const auto& a, const auto& b) { return a.first < b.first; });
-                    const std::size_t index = static_cast<std::size_t>(std::atoi(snap));
-                    if (index < doors.size())
-                    {
-                        const Ptr& door = doors[index].second;
-                        mRendering.setDoorPortal(door, mWorld.getWorldModel().findCell(door.getCellRef().getDestCell()));
-                        const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
-                        if (portal.isActive() && portal.getDoor() == door)
-                        {
-                            const osg::Vec3f inward = portal.getInwardNormal();
-                            const osg::Vec3f spot = portal.getDoorwayCenter() - inward * 260.f
-                                + osg::Vec3f(0, 0, 40.f);
-                            const Ptr player = mWorld.getPlayerPtr();
-                            mWorld.rotateObject(player, osg::Vec3f(0, 0, std::atan2(inward.x(), inward.y())));
-                            mWorld.moveObject(player, spot);
-                            Log(Debug::Info) << "DoorPortal debug: snapped to door " << index << " of "
-                                             << doors.size() << " (" << door.getCellRef().getRefId() << " to "
-                                             << door.getCellRef().getDestCell() << ") at " << spot;
-                        }
-                    }
-                    else
-                        Log(Debug::Warning) << "DoorPortal debug: only " << doors.size() << " doors to snap to";
-                }
-                // OPENMW_DOOR_PORTAL_TELEPORT="x y z yaw" puts the player there once the scene has settled.
-                if (const char* target = std::getenv("OPENMW_DOOR_PORTAL_TELEPORT"))
-                {
-                    float x = 0, y = 0, z = 0, yaw = 0;
-                    if (std::sscanf(target, "%f %f %f %f", &x, &y, &z, &yaw) == 4)
-                    {
-                        const Ptr player = mWorld.getPlayerPtr();
-                        mWorld.rotateObject(player, osg::Vec3f(0, 0, osg::DegreesToRadians(yaw)));
-                        mWorld.moveObject(player, osg::Vec3f(x, y, z));
-                    }
-                }
-            }
-            if (frame % 120 == 0)
-            {
-                const ESM::Position& pos = mWorld.getPlayerPtr().getRefData().getPosition();
-                Log(Debug::Info) << "DoorPortal debug: player at " << pos.pos[0] << " " << pos.pos[1] << " "
-                                 << pos.pos[2] << " yaw " << osg::RadiansToDegrees(pos.rot[2]);
-            }
+            // OPENMW_DOOR_PORTAL=0 turns the prototype off, e.g. to compare screenshots.
+            static const bool enabled = [] {
+                const char* value = std::getenv("OPENMW_DOOR_PORTAL");
+                return value == nullptr || std::string_view(value) != "0";
+            }();
+            return enabled;
         }
 
-        if (!enabled || mCurrentCell == nullptr || !mCurrentCell->isExterior())
+        float getDoorPortalSetting(const char* name, float defaultValue)
         {
-            mRendering.setDoorPortal(Ptr(), nullptr);
+            const char* value = std::getenv(name);
+            return value != nullptr ? static_cast<float>(std::atof(value)) : defaultValue;
+        }
+    }
+
+    std::vector<CellStore*> Scene::getPortalFarCells(const Ptr& door, CellStore& destination)
+    {
+        if (!destination.getCell()->isExterior())
+            return { &destination };
+        // The street around the far door: the cell of the spot the door leads to and the eight around it.
+        const osg::Vec3f arrival = door.getCellRef().getDoorDest().asVec3();
+        const ESM::RefId worldspace = destination.getCell()->getWorldSpace();
+        const ESM::ExteriorCellLocation center
+            = ESM::positionToExteriorCellLocation(arrival.x(), arrival.y(), worldspace);
+        std::vector<CellStore*> cells;
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+                cells.push_back(&mWorld.getWorldModel().getExterior(
+                    ESM::ExteriorCellLocation(center.mX + dx, center.mY + dy, worldspace)));
+        return cells;
+    }
+
+    void Scene::runDoorPortalDebug()
+    {
+        static const bool debug = std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr;
+        if (!debug)
+            return;
+        const int frame = ++sDebugFrame;
+        // OPENMW_DOOR_PORTAL_HOUR="22" and OPENMW_DOOR_PORTAL_WEATHER="4" (0 clear .. 9 blizzard) set the time of day
+        // and the current region's weather, both without a transition.
+        if (frame == 60)
+        {
+            if (const char* hour = std::getenv("OPENMW_DOOR_PORTAL_HOUR"))
+            {
+                const float current = mWorld.getTimeStamp().getHour();
+                const float target = static_cast<float>(std::atof(hour));
+                mWorld.advanceTime(std::fmod(target - current + 24.f, 24.f), false);
+            }
+            if (const char* weather = std::getenv("OPENMW_DOOR_PORTAL_WEATHER"))
+            {
+                const ESM::RefId region = mWorld.getPlayerPtr().getCell()->getCell()->getRegion();
+                mWorld.changeWeather(region, ESM::Weather::indexToRefId(std::atoi(weather)));
+                mWorld.advanceTime(0, false);
+            }
+        }
+        // OPENMW_DOOR_PORTAL_SNAP="N" puts the player in front of the N-th closest seamless door, and
+        // OPENMW_DOOR_PORTAL_OPEN=1 opens it.
+        if (frame == 180)
+        {
+            if (const char* snap = std::getenv("OPENMW_DOOR_PORTAL_SNAP"))
+            {
+                const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
+                std::vector<std::pair<float, Ptr>> doors;
+                for (CellStore* cellStore : mActiveCells)
+                {
+                    cellStore->forEachType<ESM::Door>([&](const Ptr& door) {
+                        if (door.getRefData().getBaseNode() != nullptr && mWorld.isSeamlessDoor(door)
+                            && !door.getCellRef().isLocked() && door.getCellRef().getTrap().empty())
+                            doors.emplace_back((door.getRefData().getPosition().asVec3() - playerPos).length2(), door);
+                        return true;
+                    });
+                }
+                std::sort(
+                    doors.begin(), doors.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+                const std::size_t index = static_cast<std::size_t>(std::atoi(snap));
+                if (index < doors.size())
+                {
+                    const Ptr& door = doors[index].second;
+                    CellStore* destination = mWorld.getWorldModel().findCell(door.getCellRef().getDestCell());
+                    if (destination != nullptr)
+                        mRendering.setDoorPortal(door, destination, getPortalFarCells(door, *destination));
+                    const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
+                    if (portal.isActive() && portal.getDoor() == door)
+                    {
+                        const osg::Vec3f inward = portal.getInwardNormal();
+                        const osg::Vec3f spot = portal.getDoorwayCenter() - inward * 260.f + osg::Vec3f(0, 0, 40.f);
+                        const Ptr player = mWorld.getPlayerPtr();
+                        mWorld.rotateObject(player, osg::Vec3f(0, 0, std::atan2(inward.x(), inward.y())));
+                        mWorld.moveObject(player, spot);
+                        Log(Debug::Info) << "DoorPortal debug: snapped to door " << index << " of " << doors.size()
+                                         << " (" << door.getCellRef().getRefId() << " to "
+                                         << door.getCellRef().getDestCell() << ") at " << spot;
+                        if (std::getenv("OPENMW_DOOR_PORTAL_OPEN") != nullptr && mWorld.isDoorShut(door))
+                            mWorld.activateDoor(door);
+                    }
+                }
+                else
+                    Log(Debug::Warning) << "DoorPortal debug: only " << doors.size() << " doors to snap to";
+            }
+            // OPENMW_DOOR_PORTAL_TELEPORT="x y z yaw" puts the player there once the scene has settled.
+            if (const char* target = std::getenv("OPENMW_DOOR_PORTAL_TELEPORT"))
+            {
+                float x = 0, y = 0, z = 0, yaw = 0;
+                if (std::sscanf(target, "%f %f %f %f", &x, &y, &z, &yaw) == 4)
+                {
+                    const Ptr player = mWorld.getPlayerPtr();
+                    mWorld.rotateObject(player, osg::Vec3f(0, 0, osg::DegreesToRadians(yaw)));
+                    mWorld.moveObject(player, osg::Vec3f(x, y, z));
+                }
+            }
+        }
+        // OPENMW_DOOR_PORTAL_TURN="N" turns the player around N frames after each walk through a door, to look back
+        // through it (and walk back out, if they keep walking).
+        if (const char* turn = std::getenv("OPENMW_DOOR_PORTAL_TURN");
+            turn != nullptr && sDebugWalkFrame >= 0 && frame == sDebugWalkFrame + std::atoi(turn))
+        {
+            const Ptr player = mWorld.getPlayerPtr();
+            osg::Vec3f rot = player.getRefData().getPosition().asRotationVec3();
+            rot.z() += osg::PIf;
+            mWorld.rotateObject(player, rot);
+        }
+        if (frame % 120 == 0)
+        {
+            const ESM::Position& pos = mWorld.getPlayerPtr().getRefData().getPosition();
+            Log(Debug::Info) << "DoorPortal debug: player at " << pos.pos[0] << " " << pos.pos[1] << " " << pos.pos[2]
+                             << " yaw " << osg::RadiansToDegrees(pos.rot[2]);
+        }
+    }
+
+    void Scene::updateDoorPortal(float duration)
+    {
+        constexpr float maxDistance = 2048.f;
+
+        mPortalCooldown = std::max(0.f, mPortalCooldown - duration);
+
+        if (!isDoorPortalEnabled() || mCurrentCell == nullptr)
+        {
+            mRendering.setDoorPortal(Ptr(), nullptr, {});
             return;
         }
 
+        // The closest seamless door: outdoors a house's, indoors the way out or into the next room.
         const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
         Ptr closestDoor;
         float closestDistance = maxDistance * maxDistance;
         for (CellStore* cellStore : mActiveCells)
         {
             cellStore->forEachType<ESM::Door>([&](const Ptr& door) {
-                // A locked or trapped door has to be opened the usual way: no view through it, no walking in.
-                if (!door.getCellRef().getTeleport() || door.getRefData().getBaseNode() == nullptr
-                    || door.getCellRef().isLocked() || !door.getCellRef().getTrap().empty())
+                if (!door.getCellRef().getTeleport() || door.getRefData().getBaseNode() == nullptr)
                     return true;
                 const float distance = (door.getRefData().getPosition().asVec3() - playerPos).length2();
-                if (distance < closestDistance)
+                if (distance < closestDistance && mWorld.isSeamlessDoor(door))
                 {
                     closestDistance = distance;
                     closestDoor = door;
@@ -496,49 +548,72 @@ namespace MWWorld
             });
         }
 
-        CellStore* interior = nullptr;
+        CellStore* destination = nullptr;
+        std::vector<CellStore*> farCells;
         if (!closestDoor.isEmpty())
         {
-            if (closestDoor == mRendering.getDoorPortal().getDoor())
-                interior = const_cast<CellStore*>(mRendering.getDoorPortal().getInterior());
+            const MWRender::DoorPortal& current = mRendering.getDoorPortal();
+            if (closestDoor == current.getDoor())
+                destination = current.getDestination();
             else
             {
-                interior = mWorld.getWorldModel().findCell(closestDoor.getCellRef().getDestCell());
-                if (interior != nullptr && interior->isExterior())
-                    interior = nullptr;
+                destination = mWorld.getWorldModel().findCell(closestDoor.getCellRef().getDestCell());
+                if (destination != nullptr)
+                    farCells = getPortalFarCells(closestDoor, *destination);
             }
         }
-        if (interior == nullptr)
+        if (destination == nullptr)
             closestDoor = Ptr();
-        mRendering.setDoorPortal(closestDoor, interior);
+        mRendering.setDoorPortal(closestDoor, destination, farCells);
 
         const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
-        if (!(portal.getDoor() == mPortalDoorWithoutCollision))
+        if (!portal.isActive())
         {
-            // Removing the door's collision was tried: the doorway often has no floor of its own and the player
-            // fell through. The door stays solid and the player is moved through once they touch it.
-            restorePortalDoorCollision();
-            mPortalDoorWithoutCollision = portal.getDoor();
-            mPortalLastSide = -std::numeric_limits<float>::max();
-        }
-        if (portal.isActive())
-            walkThroughDoorPortal();
-    }
-
-    void Scene::restorePortalDoorCollision()
-    {
-        if (mPortalDoorWithoutCollision.isEmpty())
+            mPortalLastDoor = Ptr();
             return;
-        mPortalDoorWithoutCollision = Ptr();
+        }
+
+        const Ptr& door = portal.getDoor();
+        const bool open = !mWorld.isDoorShut(door);
+        mRendering.setDoorPortalOpen(open);
+        // The far side's door follows this one at once: open, swung away into its own space, so that after walking
+        // through, the door behind stands open as well; shut when this one is shut.
+        if (!portal.getFarDoor().isEmpty())
+            mWorld.setDoorOpenAt(portal.getFarDoor(), open, door.getCellRef().getDoorDest().asVec3());
+
+        const CellStore* far = portal.getDestination();
+        if (far->getCell()->isExterior() || far->getCell()->isQuasiExterior())
+        {
+            osg::Vec3f sunDirection;
+            const MWRender::WeatherResult weather = mWorld.getExteriorLight(sunDirection);
+            mRendering.setDoorPortalLook(mRendering.makeExteriorPortalLook(weather, sunDirection));
+        }
+        else
+            mRendering.setDoorPortalLook(mRendering.makeInteriorPortalLook(*far->getCell()));
+
+        if (!(door == mPortalLastDoor))
+        {
+            // Measured from where the player stands now: no walk through starts until they move towards the door.
+            mPortalLastDoor = door;
+            const osg::Vec3f offset = playerPos - portal.getDoorwayCenter();
+            mPortalLastSide = offset * portal.getInwardNormal();
+        }
+        if (open)
+            walkThroughDoorPortal(duration);
+        else
+            mPortalLastSide = (playerPos - portal.getDoorwayCenter()) * portal.getInwardNormal();
     }
 
-    void Scene::walkThroughDoorPortal()
+    void Scene::walkThroughDoorPortal(float duration)
     {
-        // How close to the door leaf's street-side face the player has to come. The player's collision shape stops
-        // them a little in front of it.
-        constexpr float triggerDistance = 45.f;
-        // Where the player ends up, measured from the interior's door into the room.
-        constexpr float arrivalDistance = 45.f;
+        // The player is carried through once they walk into the doorway and either come this close to the door
+        // plane, or are stopped short of it: the house's shell often closes the doorway right behind the door.
+        static const float closeDistance = getDoorPortalSetting("OPENMW_DOOR_PORTAL_CLOSE", 15.f);
+        // Stopped no further out than this.
+        static const float stopDistance = getDoorPortalSetting("OPENMW_DOOR_PORTAL_TRIGGER", 60.f);
+        // How far past the far door's middle they come out, at least: clear of the far side's own shell.
+        static const float arrivalDistance = getDoorPortalSetting("OPENMW_DOOR_PORTAL_ARRIVAL", 25.f);
+        static const bool debug = std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr;
 
         const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
         const Ptr player = mWorld.getPlayerPtr();
@@ -548,23 +623,47 @@ namespace MWWorld
         const float side = offset * portal.getInwardNormal();
         const float lastSide = mPortalLastSide;
         mPortalLastSide = side;
+        const bool inDoorway
+            = std::abs(offset * lateral) <= portal.getDoorwayHalfWidth() && std::abs(offset.z()) <= 128.f;
 
-        // Measured from the door's street-side face: the player is stopped by the door itself.
-        const float trigger = portal.getDoorwayOuterFace() - triggerDistance;
-        if (side < trigger || lastSide >= trigger)
-            return;
-        if (std::abs(offset * lateral) > portal.getDoorwayHalfWidth() || std::abs(offset.z()) > 128.f)
-            return;
+        if (debug && inDoorway && side > -150.f && side != lastSide)
+            Log(Debug::Info) << "DoorPortal debug: in the doorway, side " << side << " across " << offset * lateral;
 
-        // Mirror the player into the interior: same spot relative to the door, same view direction.
-        const osg::Matrix exteriorToInterior = osg::Matrix::inverse(portal.getInteriorToExterior());
-        const osg::Vec3f inwardInside = osg::Matrix::transform3x3(portal.getInwardNormal(), exteriorToInterior);
-        osg::Vec3f position = playerPos.asVec3() * exteriorToInterior;
-        position += inwardInside * (portal.getDoorwayInnerFace() + arrivalDistance - side);
+        // Walking towards the far space (whether or not they get anywhere), not right after a walk through.
+        // The movement the player asks for (strafe, forward), not where they got to: the keys held.
+        const MWBase::InputManager& input = *MWBase::Environment::get().getInputManager();
+        const osg::Vec3f asked(input.getActionValue(MWInput::A_MoveRight) - input.getActionValue(MWInput::A_MoveLeft),
+            input.getActionValue(MWInput::A_MoveForward) - input.getActionValue(MWInput::A_MoveBackward), 0.f);
+        const float yawNow = playerPos.rot[2];
+        const osg::Vec3f wanted = osg::Vec3f(std::sin(yawNow), std::cos(yawNow), 0.f) * asked.y()
+            + osg::Vec3f(std::cos(yawNow), -std::sin(yawNow), 0.f) * asked.x();
+        const bool pushing = wanted.length() > 0.f && wanted * portal.getInwardNormal() > 0.3f * wanted.length();
+        if (!inDoorway || !pushing || mPortalCooldown > 0.f || side < -stopDistance)
+        {
+            mPortalStalledFrames = 0;
+            return;
+        }
+        if (side < -closeDistance)
+        {
+            // Under a sixth of walking speed further in: held back by something.
+            const bool stalled = duration > 0.f && (side - lastSide) / duration < 20.f;
+            mPortalStalledFrames = stalled ? mPortalStalledFrames + 1 : 0;
+            if (mPortalStalledFrames < 3)
+                return;
+        }
+        mPortalStalledFrames = 0;
+
+        // Mirror the player into the far space: same spot relative to the door, same view direction, at least a
+        // little past the far door's plane.
+        const osg::Matrix nearToFar = osg::Matrix::inverse(portal.getFarToNear());
+        const osg::Vec3f inwardFar = osg::Matrix::transform3x3(portal.getInwardNormal(), nearToFar);
+        osg::Vec3f position = playerPos.asVec3() * nearToFar;
+        if (side < arrivalDistance)
+            position += inwardFar * (arrivalDistance - side);
 
         const float yaw = playerPos.rot[2];
         const osg::Vec3f forward
-            = osg::Matrix::transform3x3(osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f), exteriorToInterior);
+            = osg::Matrix::transform3x3(osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f), nearToFar);
 
         ESM::Position destination;
         destination.pos[0] = position.x();
@@ -575,11 +674,11 @@ namespace MWWorld
         destination.rot[2] = std::atan2(forward.x(), forward.y());
 
         const ESM::RefId destCell = portal.getDoor().getCellRef().getDestCell();
-        Log(Debug::Info) << "DoorPortal: walking through into " << portal.getInterior()->getCell()->getDisplayName()
-                         << ": side " << side << ", player " << playerPos.asVec3() << " yaw "
+        Log(Debug::Info) << "DoorPortal: walking through into " << portal.getDestination()->getCell()->getDisplayName()
+                         << ": side " << side << " (was " << lastSide << "), player " << playerPos.asVec3() << " yaw "
                          << osg::RadiansToDegrees(yaw) << " -> " << position << " yaw "
-                         << osg::RadiansToDegrees(destination.rot[2]) << ", inward " << portal.getInwardNormal()
-                         << " -> " << inwardInside << ", forward -> " << forward;
+                         << osg::RadiansToDegrees(destination.rot[2]) << ", moved on "
+                         << std::max(0.f, arrivalDistance - side);
 
         mPendingPortalWalk = PendingPortalWalk{ destCell, destination };
     }
@@ -591,9 +690,22 @@ namespace MWWorld
         const PendingPortalWalk walk = *mPendingPortalWalk;
         mPendingPortalWalk.reset();
 
+        const auto start = std::chrono::steady_clock::now();
         mSeamlessCellChange = true;
         mWorld.changeToCell(walk.mCell, walk.mPosition, true);
         mSeamlessCellChange = false;
+        const auto changed = std::chrono::steady_clock::now();
+
+        // The view back through the door, in the frame of arrival: otherwise the doorway shows the wall behind the
+        // door for a frame.
+        mPortalCooldown = 0.3f;
+        sDebugWalkFrame = sDebugFrame;
+        mPortalLastDoor = Ptr();
+        updateDoorPortal(0.f);
+        const auto end = std::chrono::steady_clock::now();
+        Log(Debug::Info) << "DoorPortal: walked through in "
+                         << std::chrono::duration<double, std::milli>(changed - start).count() << " ms, view back in "
+                         << std::chrono::duration<double, std::milli>(end - changed).count() << " ms";
     }
 
     void Scene::unloadCell(CellStore* cell, const DetourNavigator::UpdateGuard* navigatorUpdateGuard)
@@ -602,9 +714,8 @@ namespace MWWorld
             return;
         Log(Debug::Info) << "Unloading cell " << cell->getCell()->getDescription();
 
-        // The door's physics go away with the cell; nothing to restore.
-        if (!mPortalDoorWithoutCollision.isEmpty() && mPortalDoorWithoutCollision.getCell() == cell)
-            mPortalDoorWithoutCollision = Ptr();
+        if (!mPortalLastDoor.isEmpty() && mPortalLastDoor.getCell() == cell)
+            mPortalLastDoor = Ptr();
 
         ListAndResetObjectsVisitor visitor;
 
@@ -909,7 +1020,11 @@ namespace MWWorld
             cellsPositionsToLoad.emplace_back(x, y);
         });
 
-        Loading::Listener* loadingListener = MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+        // Walking out through a door portal: the street was on screen already.
+        Loading::Listener silentListener;
+        Loading::Listener* loadingListener = mSeamlessCellChange
+            ? &silentListener
+            : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         Loading::ScopedLoad load(loadingListener);
         loadingListener->setLabel("#{OMWEngine:LoadingExterior}");
         loadingListener->setProgressRange(refsToLoad);
@@ -1243,8 +1358,8 @@ namespace MWWorld
     void Scene::changeToExteriorCell(
         const ESM::RefId& extCellId, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
-
-        if (changeEvent)
+        const bool useFading = changeEvent && !mSeamlessCellChange;
+        if (useFading)
             MWBase::Environment::get().getWindowManager()->fadeScreenOut(0.5);
 
         MWBase::Environment::get().getSoundManager()->resetAcousticSpace();
@@ -1258,7 +1373,7 @@ namespace MWWorld
 
         changePlayerCell(current, position, adjustPlayerPos);
 
-        if (changeEvent)
+        if (useFading)
             MWBase::Environment::get().getWindowManager()->fadeScreenIn(0.5);
 
         MWBase::Environment::get().getWorld()->getPostProcessor()->setExteriorFlag(true);

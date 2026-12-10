@@ -1,5 +1,8 @@
 #include "worldimp.hpp"
 
+#include <cstdlib>
+#include <string_view>
+
 #include <charconv>
 #include <vector>
 
@@ -76,6 +79,7 @@
 #include "../mwrender/animation.hpp"
 #include "../mwrender/bulletdebugdraw.hpp"
 #include "../mwrender/camera.hpp"
+#include "../mwrender/doorportal.hpp"
 #include "../mwrender/esm4npcanimation.hpp"
 #include "../mwrender/npcanimation.hpp"
 #include "../mwrender/postprocessor.hpp"
@@ -404,6 +408,7 @@ namespace MWWorld
         }
 
         mDoorStates.clear();
+        mDoorSwings.clear();
         mFocusRay = MWPhysics::RayCastingResult();
 
         mGoToJail = false;
@@ -1445,21 +1450,75 @@ namespace MWWorld
         return mPhysics.get();
     }
 
+    float World::getDoorSwingSign(const Ptr& door) const
+    {
+        if (!door.getCellRef().getTeleport())
+            return 1.f;
+        const float turned = door.getRefData().getPosition().rot[2] - door.getCellRef().getPosition().rot[2];
+        if (turned < -1e-4f)
+            return -1.f;
+        if (turned > 1e-4f)
+            return 1.f;
+        const auto found = mDoorSwings.find(door);
+        return found != mDoorSwings.end() ? found->second.mSign : 1.f;
+    }
+
+    const MWRender::DoorSwing* World::getDoorSwing(const Ptr& door)
+    {
+        auto found = mDoorSwings.find(door);
+        if (found != mDoorSwings.end())
+            return &found->second;
+        if (!door.getCellRef().getTeleport())
+            return nullptr;
+        // Standing open without a known swing: opened before a save, turned about the hinge it is still at.
+        if (const std::optional<MWRender::DoorSwing> swing
+            = MWRender::findDoorSwing(*mRendering->getResourceSystem()->getSceneManager(), door))
+            return &mDoorSwings.emplace(door, *swing).first->second;
+        return nullptr;
+    }
+
+    void World::turnDoorTo(const Ptr& door, float rotZ)
+    {
+        const ESM::Position& pos = door.getRefData().getPosition();
+        const MWRender::DoorSwing* swing = getDoorSwing(door);
+        if (door.getRefData().getBaseNode() == nullptr)
+        {
+            ESM::Position turned = pos;
+            turned.rot[2] = rotZ;
+            if (swing != nullptr)
+            {
+                const osg::Vec3f position = MWRender::getSwungDoorPosition(door, *swing, rotZ);
+                for (int i = 0; i < 3; ++i)
+                    turned.pos[i] = position[i];
+            }
+            door.getRefData().setPosition(turned);
+            return;
+        }
+        osg::Vec3f newRot = pos.asRotationVec3();
+        newRot.z() = rotZ;
+        rotateObject(door, newRot, MWBase::RotationFlag_none);
+        if (swing != nullptr)
+            moveObject(door, MWRender::getSwungDoorPosition(door, *swing, rotZ));
+    }
+
     bool World::rotateDoor(const Ptr door, MWWorld::DoorState state, float duration)
     {
         const ESM::Position& objPos = door.getRefData().getPosition();
         auto oldRot = objPos.asRotationVec3();
-        auto newRot = oldRot;
 
-        float minRot = door.getCellRef().getPosition().rot[2];
-        float maxRot = minRot + osg::DegreesToRadians(90.f);
+        // Seamless doors may turn either way, so that they swing open towards the player.
+        const float sign = getDoorSwingSign(door);
+        const float shutRot = door.getCellRef().getPosition().rot[2];
+        const float openRot = shutRot + sign * osg::DegreesToRadians(90.f);
+        float minRot = std::min(shutRot, openRot);
+        float maxRot = std::max(shutRot, openRot);
 
-        float diff = duration * osg::DegreesToRadians(90.f) * (state == MWWorld::DoorState::Opening ? 1 : -1);
+        float diff
+            = sign * duration * osg::DegreesToRadians(90.f) * (state == MWWorld::DoorState::Opening ? 1 : -1);
         float targetRot = std::clamp(oldRot.z() + diff, minRot, maxRot);
-        newRot.z() = targetRot;
-        rotateObject(door, newRot, MWBase::RotationFlag_none);
+        turnDoorTo(door, targetRot);
 
-        bool reached = (targetRot == maxRot && state != MWWorld::DoorState::Idle) || targetRot == minRot;
+        bool reached = (targetRot == openRot && state != MWWorld::DoorState::Idle) || targetRot == shutRot;
 
         /// \todo should use convexSweepTest here
         bool collisionWithActor = false;
@@ -2355,6 +2414,11 @@ namespace MWWorld
 
     void World::activateDoor(const MWWorld::Ptr& door)
     {
+        // A seamless door opening from shut swings towards whoever opens it: the player.
+        if (door.getCellRef().getTeleport() && isDoorShut(door))
+            mDoorSwings[door] = MWRender::getDoorSwing(*mRendering->getResourceSystem()->getSceneManager(), door,
+                getPlayerPtr().getRefData().getPosition().asVec3());
+
         auto state = door.getClass().getDoorState(door);
         switch (state)
         {
@@ -2385,6 +2449,51 @@ namespace MWWorld
             mDoorStates.erase(door);
             rotateDoor(door, state, 1);
         }
+    }
+
+    bool World::isSeamlessDoor(const MWWorld::ConstPtr& door) const
+    {
+        // OPENMW_DOOR_PORTAL=0 turns the prototype off.
+        static const bool enabled = [] {
+            const char* value = std::getenv("OPENMW_DOOR_PORTAL");
+            return value == nullptr || std::string_view(value) != "0";
+        }();
+        if (!enabled || door.getType() != ESM::Door::sRecordId || !door.getCellRef().getTeleport())
+            return false;
+        if (mWorldModel.findCell(door.getCellRef().getDestCell(), false) == nullptr)
+            return false;
+        return !MWRender::isFlatDoor(*mRendering->getResourceSystem()->getSceneManager(), door);
+    }
+
+    bool World::isDoorShut(const ConstPtr& door) const
+    {
+        return door.getRefData().getPosition().rot[2] == door.getCellRef().getPosition().rot[2]
+            && door.getClass().getDoorState(door) == MWWorld::DoorState::Idle;
+    }
+
+    void World::setDoorOpenAt(const Ptr& door, bool open, const osg::Vec3f& towards)
+    {
+        ESM::Position pos = door.getRefData().getPosition();
+        const float shutRot = door.getCellRef().getPosition().rot[2];
+        float rot = shutRot;
+        if (open)
+        {
+            const MWRender::DoorSwing swing
+                = MWRender::getDoorSwing(*mRendering->getResourceSystem()->getSceneManager(), door, towards);
+            mDoorSwings[door] = swing;
+            rot = shutRot + swing.mSign * osg::DegreesToRadians(90.f);
+        }
+        mDoorStates.erase(door);
+        if (door.getClass().getDoorState(door) != MWWorld::DoorState::Idle)
+            door.getClass().setDoorState(door, MWWorld::DoorState::Idle);
+        if (pos.rot[2] == rot)
+            return;
+        turnDoorTo(door, rot);
+    }
+
+    MWRender::WeatherResult World::getExteriorLight(osg::Vec3f& sunDirection) const
+    {
+        return mWeatherManager->getExteriorLight(getTimeStamp(), sunDirection);
     }
 
     bool World::getPlayerStandingOn(const MWWorld::ConstPtr& object)

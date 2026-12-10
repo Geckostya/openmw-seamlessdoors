@@ -396,6 +396,10 @@ namespace MWBase
         /// @note throws an exception when invoked on a teleport door
         virtual void activateDoor(const MWWorld::Ptr& door, MWWorld::DoorState state) = 0;
 
+        /// Seamless doors prototype: a load door that is opened, shut and walked through instead of teleporting
+        /// (not a trapdoor or hatch, which stay ordinary load doors).
+        virtual bool isSeamlessDoor(const MWWorld::ConstPtr& door) const = 0;
+
         virtual void getActorsStandingOn(const MWWorld::ConstPtr& object, std::vector<MWWorld::Ptr>& actors)
             = 0; ///< get a list of actors standing on \a object
         virtual bool getPlayerStandingOn(const MWWorld::ConstPtr& object)

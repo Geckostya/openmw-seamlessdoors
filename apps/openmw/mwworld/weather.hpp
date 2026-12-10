@@ -412,6 +412,10 @@ namespace MWWorld
          */
         void update(float duration, bool paused, const TimeStamp& time, bool isExterior);
 
+        /// The outdoor light at @a time, worked out as update() does but not applied, also while the player is
+        /// inside: for the street seen through a door. @a sunDirection is the direction the sunlight travels in.
+        MWRender::WeatherResult getExteriorLight(const TimeStamp& time, osg::Vec3f& sunDirection) const;
+
         void stopSounds();
 
         float getWindSpeed() const;
@@ -500,6 +504,8 @@ namespace MWWorld
 
         MWRender::WeatherResult calculateWeatherResult(
             const float gameHour, const float elapsedSeconds, const bool isPaused) const;
+        /// The sun's direction from Morrowind's fixed orbit, and whether it is night.
+        osg::Vec3f calculateSunDirection(float hour, bool& isNight) const;
         MWRender::WeatherResult calculateResult(const Weather& weather, const float gameHour) const;
         MWRender::WeatherResult calculateTransitionResult(
             const Weather& currentWeather, const Weather& nextWeather, const float factor, const float gameHour) const;

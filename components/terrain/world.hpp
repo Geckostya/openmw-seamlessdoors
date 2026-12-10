@@ -81,6 +81,10 @@ namespace Terrain
         /// @note Not thread safe.
         virtual void unloadCell(int x, int y);
 
+        /// A cell's terrain at full detail as a node of its own, in world coordinates, for drawing it elsewhere
+        /// than the terrain itself (the street seen through a door from inside). Null if the cell has none.
+        osg::ref_ptr<osg::Node> createCellNode(int x, int y);
+
         virtual void enable(bool enabled) {}
 
         virtual void setBordersVisible(bool visible);

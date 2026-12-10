@@ -119,11 +119,13 @@ namespace MWWorld
 
         std::optional<ChangeCellGridRequest> mChangeCellGridRequest;
 
-        // Door portal prototype: the door whose collision is removed so the player can step into its doorway,
-        // the player's signed distance to that doorway on the previous frame, and whether the current cell change
-        // is a walk through a portal (no fading, no loading screen).
-        Ptr mPortalDoorWithoutCollision;
+        // Door portal prototype: the door the player was last measured against, the player's signed distance to
+        // its doorway then, the time left before the next walk through can start (none right after one), and
+        // whether the current cell change is a walk through a portal (no fading, no loading screen).
+        Ptr mPortalLastDoor;
         float mPortalLastSide = 0.f;
+        float mPortalCooldown = 0.f;
+        int mPortalStalledFrames = 0;
         bool mSeamlessCellChange = false;
         struct PendingPortalWalk
         {
@@ -144,10 +146,13 @@ namespace MWWorld
 
         void preloadCells(float dt);
         void preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
-        /// Prototype: show the interior behind the closest load door through its opening.
-        void updateDoorPortal();
-        void restorePortalDoorCollision();
-        void walkThroughDoorPortal();
+        /// Prototype: show the space behind the closest seamless door through its doorway while it stands open.
+        void updateDoorPortal(float duration);
+        void walkThroughDoorPortal(float duration);
+        /// The cells drawn behind @a door, which leads to @a destination: the interior itself, or the exterior cells
+        /// around the spot the door leads to.
+        std::vector<CellStore*> getPortalFarCells(const Ptr& door, CellStore& destination);
+        void runDoorPortalDebug();
         void preloadExteriorGrid(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
         void preloadFastTravelDestinations(
             const osg::Vec3f& playerPos, std::vector<PositionCellGrid>& exteriorPositions);
