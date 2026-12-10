@@ -4,6 +4,7 @@
 #include <chrono>
 #include <fstream>
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -398,6 +399,7 @@ namespace MWWorld
         // Debug runs: frames since start, and the frame of the last walk through a door.
         int sDebugFrame = 0;
         int sDebugWalkFrame = -1;
+        std::optional<std::pair<osg::Vec3f, osg::Vec3f>> sDebugPose;
         bool sDebugWalking = false;
 
         bool isDoorPortalEnabled()
@@ -509,18 +511,20 @@ namespace MWWorld
                     if (portal.isActive() && portal.getDoor() == door)
                     {
                         const osg::Vec3f inward = portal.getInwardNormal();
-                        osg::Vec3f spot = portal.getDoorwayCenter() - inward * 260.f + osg::Vec3f(0, 0, 40.f);
-                        osg::Vec3f rot(0, 0, std::atan2(inward.x(), inward.y()));
-                        // OPENMW_DOOR_PORTAL_POSE="side across yaw pitch" stands the player in the doorway instead:
-                        // that far through it and across it, turned and tilted by those degrees.
+                        const osg::Vec3f spot
+                            = portal.getDoorwayCenter() - inward * 260.f + osg::Vec3f(0, 0, 40.f);
+                        const osg::Vec3f rot(0, 0, std::atan2(inward.x(), inward.y()));
+                        // OPENMW_DOOR_PORTAL_POSE="side across yaw pitch" then stands the player in the doorway, once
+                        // the door has swung open: that far through it and across it, turned and tilted by those
+                        // degrees.
                         float side = 0, across = 0, yaw = 0, pitch = 0;
                         if (const char* pose = std::getenv("OPENMW_DOOR_PORTAL_POSE");
                             pose != nullptr && std::sscanf(pose, "%f %f %f %f", &side, &across, &yaw, &pitch) == 4)
                         {
                             const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ inward;
-                            spot = portal.getDoorwayCenter() + inward * side + lateral * across + osg::Vec3f(0, 0, 2.f);
-                            rot.x() = osg::DegreesToRadians(pitch);
-                            rot.z() += osg::DegreesToRadians(yaw);
+                            sDebugPose = { portal.getDoorwayCenter() + inward * side + lateral * across
+                                    + osg::Vec3f(0, 0, 2.f),
+                                osg::Vec3f(osg::DegreesToRadians(pitch), 0, rot.z() + osg::DegreesToRadians(yaw)) };
                         }
                         const Ptr player = mWorld.getPlayerPtr();
                         mWorld.rotateObject(player, rot);
@@ -546,6 +550,13 @@ namespace MWWorld
                     mWorld.moveObject(player, osg::Vec3f(x, y, z));
                 }
             }
+        }
+        if (frame == 420 && sDebugPose)
+        {
+            const Ptr player = mWorld.getPlayerPtr();
+            mWorld.rotateObject(player, sDebugPose->second);
+            mWorld.moveObject(player, sDebugPose->first);
+            Log(Debug::Info) << "DoorPortal debug: posed at " << sDebugPose->first;
         }
         // OPENMW_DOOR_PORTAL_TURN="N" turns the player around N frames after each walk through a door, to look back
         // through it (and walk back out, if they keep walking).
