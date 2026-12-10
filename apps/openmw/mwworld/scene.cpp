@@ -509,9 +509,21 @@ namespace MWWorld
                     if (portal.isActive() && portal.getDoor() == door)
                     {
                         const osg::Vec3f inward = portal.getInwardNormal();
-                        const osg::Vec3f spot = portal.getDoorwayCenter() - inward * 260.f + osg::Vec3f(0, 0, 40.f);
+                        osg::Vec3f spot = portal.getDoorwayCenter() - inward * 260.f + osg::Vec3f(0, 0, 40.f);
+                        osg::Vec3f rot(0, 0, std::atan2(inward.x(), inward.y()));
+                        // OPENMW_DOOR_PORTAL_POSE="side across yaw pitch" stands the player in the doorway instead:
+                        // that far through it and across it, turned and tilted by those degrees.
+                        float side = 0, across = 0, yaw = 0, pitch = 0;
+                        if (const char* pose = std::getenv("OPENMW_DOOR_PORTAL_POSE");
+                            pose != nullptr && std::sscanf(pose, "%f %f %f %f", &side, &across, &yaw, &pitch) == 4)
+                        {
+                            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ inward;
+                            spot = portal.getDoorwayCenter() + inward * side + lateral * across + osg::Vec3f(0, 0, 2.f);
+                            rot.x() = osg::DegreesToRadians(pitch);
+                            rot.z() += osg::DegreesToRadians(yaw);
+                        }
                         const Ptr player = mWorld.getPlayerPtr();
-                        mWorld.rotateObject(player, osg::Vec3f(0, 0, std::atan2(inward.x(), inward.y())));
+                        mWorld.rotateObject(player, rot);
                         mWorld.moveObject(player, spot);
                         Log(Debug::Info) << "DoorPortal debug: snapped to door " << index << " of " << doors.size()
                                          << " (" << door.getCellRef().getRefId() << " to "

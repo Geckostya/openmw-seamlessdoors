@@ -15,7 +15,6 @@
 #include <osg/io_utils>
 #include <osg/MatrixTransform>
 #include <osg/PolygonOffset>
-#include <osg/Projection>
 #include <osg/Switch>
 #include <osg/Program>
 #include <osg/Shader>
@@ -507,41 +506,32 @@ namespace MWRender
     }
 
     /// Picks how the doorway is masked for the camera drawing it. Seen from in front, the doorway is where the shut
-    /// door's mesh would be. Right in front of the doorway and looking into it, the near plane cuts that mesh away and
-    /// the doorway fills the view: the whole screen is the far space. From behind the door's front face (just after
-    /// walking through, the camera stands in the door's thickness facing away), there is no doorway to see at all:
-    /// the mesh there would cover the screen with the far space seen from the wrong side.
+    /// door's mesh would be. Close to it, the camera may stand in the door's thickness (just after walking through,
+    /// it stands in the far door's), where that mesh would cover the screen with the far space seen from the wrong
+    /// side, or mark nothing: there the doorway is a flat rectangle just behind the door, larger than it, with the
+    /// walls and the threshold around it in front. Past that rectangle there is no doorway to see.
     class PortalSideCallback
         : public SceneUtil::NodeCallback<PortalSideCallback, osg::Node*, osgUtil::CullVisitor*>
     {
     public:
-        PortalSideCallback(const osg::Vec3f& center, const osg::Vec3f& inward, float halfWidth, float height,
-            float outerFace, std::vector<osg::ref_ptr<osg::Switch>> switches)
+        PortalSideCallback(const osg::Vec3f& center, const osg::Vec3f& inward, float outerFace, float quadPlane,
+            std::vector<osg::ref_ptr<osg::Switch>> switches)
             : mCenter(center)
             , mInward(inward)
-            , mHalfWidth(halfWidth)
-            , mHeight(height)
             , mOuterFace(outerFace)
+            , mQuadPlane(quadPlane)
             , mSwitches(std::move(switches))
         {
         }
 
         void operator()(osg::Node* node, osgUtil::CullVisitor* cv)
         {
-            const osg::Vec3f eye = cv->getEyeLocal();
-            const osg::Vec3f look = cv->getLookVectorLocal();
-            const osg::Vec3f offset = eye - mCenter;
-            const float side = offset * mInward;
-            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ mInward;
-            const bool inFront = std::abs(offset * lateral) <= mHalfWidth + 4.f && offset.z() >= -16.f
-                && offset.z() <= mHeight + 16.f;
-            const bool facing = look * mInward > 0.2f;
-
+            const float side = (cv->getEyeLocal() - mCenter) * mInward;
             unsigned int shape = 0; // the door's mesh
-            if (inFront && facing && side > mOuterFace - 12.f)
-                shape = 1; // the whole screen
-            else if (side > mOuterFace - 0.5f)
-                return; // behind the door's front face: no doorway to see
+            if (side > mQuadPlane - 1.f)
+                return; // past the doorway: no doorway to see
+            if (side > mOuterFace - 12.f)
+                shape = 1; // the doorway's quad behind the door
             for (osg::Switch* sw : mSwitches)
                 sw->setSingleChildOn(shape);
             traverse(node, cv);
@@ -550,38 +540,30 @@ namespace MWRender
     private:
         osg::Vec3f mCenter;
         osg::Vec3f mInward;
-        float mHalfWidth;
-        float mHeight;
         float mOuterFace;
+        float mQuadPlane;
         std::vector<osg::ref_ptr<osg::Switch>> mSwitches;
     };
 
     namespace
     {
-        /// A quad over the whole screen.
-        osg::ref_ptr<osg::Node> makeFullScreen(bool depthAlways)
+        /// The doorway as a flat rectangle standing upright at @a plane along @a inward from @a center.
+        osg::ref_ptr<osg::Node> makeDoorwayQuad(
+            const osg::Vec3f& center, const osg::Vec3f& inward, float plane, float halfWidth, float bottom, float top)
         {
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ inward;
+            const osg::Vec3f base = center + inward * plane;
             osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
-            vertices->push_back(osg::Vec3f(-1, -1, 0));
-            vertices->push_back(osg::Vec3f(1, -1, 0));
-            vertices->push_back(osg::Vec3f(1, 1, 0));
-            vertices->push_back(osg::Vec3f(-1, 1, 0));
+            vertices->push_back(base - lateral * halfWidth + osg::Vec3f(0, 0, bottom));
+            vertices->push_back(base + lateral * halfWidth + osg::Vec3f(0, 0, bottom));
+            vertices->push_back(base + lateral * halfWidth + osg::Vec3f(0, 0, top));
+            vertices->push_back(base - lateral * halfWidth + osg::Vec3f(0, 0, top));
             osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
             geometry->setVertexArray(vertices);
             geometry->addPrimitiveSet(new osg::DrawArrays(GL_QUADS, 0, 4));
-            geometry->setCullingActive(false);
-            osg::ref_ptr<osg::MatrixTransform> view = new osg::MatrixTransform;
-            view->setReferenceFrame(osg::Transform::ABSOLUTE_RF);
-            view->addChild(geometry);
-            view->setCullingActive(false);
-            osg::ref_ptr<osg::Projection> projection = new osg::Projection(osg::Matrix::ortho2D(-1, 1, -1, 1));
-            projection->addChild(view);
-            projection->setCullingActive(false);
-            if (depthAlways)
-                projection->getOrCreateStateSet()->setAttributeAndModes(
-                    new SceneUtil::AutoDepth(osg::Depth::ALWAYS, 0.0, 1.0, false),
-                    osg::StateAttribute::ON | osg::StateAttribute::PROTECTED);
-            return projection;
+            geometry->getOrCreateStateSet()->setMode(
+                GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::PROTECTED);
+            return geometry;
         }
     }
 
@@ -1189,17 +1171,26 @@ namespace MWRender
 
         mLookCallback = new PortalLookCallback(mFarToNear);
 
-        osg::ref_ptr<osg::Switch> maskShape = new osg::Switch;
-        maskShape->addChild(doorTransform, true);
-        maskShape->addChild(makeFullScreen(true), false);
-        osg::ref_ptr<osg::Switch> resetShape = new osg::Switch;
-        resetShape->addChild(doorTransform, true);
-        resetShape->addChild(makeFullScreen(false), false);
+        // Close to the doorway, the camera can stand in the door's thickness, where its mesh no longer marks the
+        // doorway. There the mask is a flat rectangle just behind the door's far face: the walls and the threshold
+        // around the doorway stand in front of it and hide what of it is not doorway.
         osg::BoundingBox worldDoor;
         for (unsigned int i = 0; i < 8; ++i)
             worldDoor.expandBy(doorBounds.corner(i) * doorMatrix);
-        root->addCullCallback(new PortalSideCallback(mDoorwayCenter, mInwardNormal, mDoorwayHalfWidth,
-            worldDoor.zMax() - mDoorwayCenter.z(), mDoorwayOuterFace, { maskShape, resetShape }));
+        const float quadPlane = mDoorwayInnerFace + 1.f;
+        // Wider and taller than the doorway: from inside the wall's thickness, the near space's walls are hollow there,
+        // and the far room's wall around its doorway is what should be seen.
+        constexpr float quadMargin = 64.f;
+        const osg::ref_ptr<osg::Node> quad = makeDoorwayQuad(mDoorwayCenter, mInwardNormal, quadPlane,
+            mDoorwayHalfWidth + quadMargin, -32.f, worldDoor.zMax() - mDoorwayCenter.z() + quadMargin);
+        osg::ref_ptr<osg::Switch> maskShape = new osg::Switch;
+        maskShape->addChild(doorTransform, true);
+        maskShape->addChild(quad, false);
+        osg::ref_ptr<osg::Switch> resetShape = new osg::Switch;
+        resetShape->addChild(doorTransform, true);
+        resetShape->addChild(quad, false);
+        root->addCullCallback(new PortalSideCallback(
+            mDoorwayCenter, mInwardNormal, mDoorwayOuterFace, quadPlane, { maskShape, resetShape }));
 
         osg::ref_ptr<osg::Group> mask = new osg::Group;
         mask->setName("Door Portal Stencil");
