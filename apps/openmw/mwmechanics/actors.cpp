@@ -236,6 +236,11 @@ namespace
 
 }
 
+namespace MWWorld
+{
+    bool isDoorPortalDebugWalking();
+}
+
 namespace MWMechanics
 {
     static constexpr float sUpdateHelloInterval = 0.25f; // How often (in seconds) can the greeting state update
@@ -364,6 +369,17 @@ namespace MWMechanics
 
         void updateLuaControls(const MWWorld::Ptr& ptr, bool isPlayer, MWBase::LuaManager::ActorControls& controls)
         {
+            struct DebugWalk
+            {
+                const MWWorld::Ptr& mPtr;
+                bool mIsPlayer;
+                ~DebugWalk()
+                {
+                    // Door portal test runs walk the player forward without any input (MWWorld::Scene).
+                    if (mIsPlayer && MWWorld::isDoorPortalDebugWalking())
+                        mPtr.getClass().getMovementSettings(mPtr).mPosition[1] = 1.f;
+                }
+            } debugWalk{ ptr, isPlayer };
             Movement& mov = ptr.getClass().getMovementSettings(ptr);
             CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
             const float speedFactor = isPlayer ? 1.f : mov.mSpeedFactor;

@@ -2491,6 +2491,36 @@ namespace MWWorld
         turnDoorTo(door, rot);
     }
 
+    bool World::stepDoorTurn(const Ptr& door, DoorState state, float duration, const osg::Vec3f& towards)
+    {
+        if (state == DoorState::Opening && isDoorShut(door))
+            mDoorSwings[door] = MWRender::getDoorSwing(*mRendering->getResourceSystem()->getSceneManager(), door, towards);
+        if (state == DoorState::Idle)
+            return true;
+        return rotateDoor(door, state, duration);
+    }
+
+    void World::shutSeamlessDoorsBut(const Ptr& keep, const Ptr& keepToo)
+    {
+        for (const auto& [door, swing] : mDoorSwings)
+        {
+            if (door == keep || door == keepToo)
+                continue;
+            const float shutRot = door.getCellRef().getPosition().rot[2];
+            if (door.getRefData().getPosition().rot[2] == shutRot)
+                continue;
+            const bool active = door.getRefData().getBaseNode() != nullptr && mWorldScene->isCellActive(*door.getCell());
+            if (!active)
+            {
+                setDoorOpenAt(door, false, osg::Vec3f());
+                continue;
+            }
+            const auto state = mDoorStates.find(door);
+            if (state == mDoorStates.end() || state->second != DoorState::Closing)
+                activateDoor(door, DoorState::Closing);
+        }
+    }
+
     MWRender::WeatherResult World::getExteriorLight(osg::Vec3f& sunDirection) const
     {
         return mWeatherManager->getExteriorLight(getTimeStamp(), sunDirection);

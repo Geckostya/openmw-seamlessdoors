@@ -185,6 +185,11 @@ namespace
                 frameData.mOldHeight = frameData.mPosition.z();
                 const auto rotation = actor->getPtr().getRefData().getPosition().asRotationVec3();
                 frameData.mRotation = osg::Vec2f(rotation.x(), rotation.z());
+                if (actor->isPassingDoorway())
+                {
+                    frameData.mSkipCollisionDetection = true;
+                    frameData.mRotation.x() = 0.f;
+                }
                 frameData.mInertia = actor->getInertialForce();
                 frameData.mStuckFrames = actor->getStuckFrames();
                 frameData.mLastStuckPosition = actor->getLastStuckPosition();

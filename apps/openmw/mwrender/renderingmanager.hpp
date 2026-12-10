@@ -173,6 +173,7 @@ namespace MWRender
         void setDoorPortal(
             const MWWorld::Ptr& door, MWWorld::CellStore* destination, const std::vector<MWWorld::CellStore*>& farCells);
         void setDoorPortalOpen(bool open);
+        void showDoorPortalFarDoor(bool show);
         void setDoorPortalLook(const DoorPortalLook& look);
         const DoorPortal& getDoorPortal() const { return *mDoorPortal; }
 

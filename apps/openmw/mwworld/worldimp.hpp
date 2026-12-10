@@ -506,6 +506,15 @@ namespace MWWorld
         void setDoorOpenAt(const Ptr& door, bool open, const osg::Vec3f& towards);
         bool isDoorShut(const ConstPtr& door) const;
 
+        /// Seamless doors: turns @a door one step of @a duration opening or shutting, also in a cell that isn't
+        /// active (whose doors World doesn't turn). Opening from shut swings it towards @a towards. True once it
+        /// is all the way open or shut.
+        bool stepDoorTurn(const Ptr& door, DoorState state, float duration, const osg::Vec3f& towards);
+
+        /// Seamless doors: shuts every open one but @a keep and @a keepToo: animated where the player can see it
+        /// (an active cell), at once elsewhere. No doorway is left open with nothing behind it.
+        void shutSeamlessDoorsBut(const Ptr& keep, const Ptr& keepToo);
+
         /// The outdoor light worked out from the weather, also while the player is inside.
         MWRender::WeatherResult getExteriorLight(osg::Vec3f& sunDirection) const;
 

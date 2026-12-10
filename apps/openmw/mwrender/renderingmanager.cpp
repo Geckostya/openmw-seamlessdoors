@@ -660,6 +660,11 @@ namespace MWRender
         mDoorPortal->setOpen(open);
     }
 
+    void RenderingManager::showDoorPortalFarDoor(bool show)
+    {
+        mDoorPortal->showFarDoor(show);
+    }
+
     void RenderingManager::setDoorPortalLook(const DoorPortalLook& look)
     {
         mDoorPortal->setLook(look);

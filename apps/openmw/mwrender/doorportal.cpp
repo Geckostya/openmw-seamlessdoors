@@ -17,6 +17,7 @@
 #include <osg/Program>
 #include <osg/Shader>
 #include <osg/Stencil>
+#include <osg/TriangleFunctor>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/RenderStage>
 
@@ -80,6 +81,176 @@ namespace MWRender
         osg::BoundingBox getDoorBounds(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door)
         {
             return getLocalBounds(sceneManager, door.getClass().getCorrectedModel(door));
+        }
+
+        /// Collects a model's triangles, in the model's own coordinates.
+        class TriangleCollector : public osg::NodeVisitor
+        {
+        public:
+            struct Triangle
+            {
+                osg::Vec3f mCentroid;
+                float mArea;
+                osg::Vec3f mNormal;
+            };
+
+            TriangleCollector()
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+            {
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                struct Functor
+                {
+                    std::vector<Triangle>* mTriangles = nullptr;
+                    osg::Matrix mMatrix;
+                    void operator()(const osg::Vec3& a, const osg::Vec3& b, const osg::Vec3& c)
+                    {
+                        const osg::Vec3f wa = a * mMatrix, wb = b * mMatrix, wc = c * mMatrix;
+                        osg::Vec3f normal = (wb - wa) ^ (wc - wa);
+                        const float twiceArea = normal.length();
+                        if (twiceArea > 0.f)
+                            normal /= twiceArea;
+                        mTriangles->push_back({ (wa + wb + wc) / 3.f, twiceArea * 0.5f, normal });
+                    }
+                };
+                osg::TriangleFunctor<Functor> functor;
+                functor.mTriangles = &mTriangles;
+                functor.mMatrix = osg::computeLocalToWorld(getNodePath());
+                drawable.accept(functor);
+            }
+
+            std::vector<Triangle> mTriangles;
+        };
+
+        /// A door model as far as swinging it goes.
+        struct DoorShape
+        {
+            osg::BoundingBox mBounds;
+            /// The leaf is wider along x than along y.
+            bool mAlongX = true;
+            /// The end of the leaf the handle is at: -1 the low end of its wider axis, +1 the high one, 0 unknown.
+            int mHandleEnd = 0;
+            /// How thick the leaf itself is (its faces, without what sticks out of them).
+            float mLeafThickness = 0.f;
+            /// Of the leaf's area facing either way across it, the share facing the less common way: about 0.5 for a
+            /// leaf with two faces, near 0 for a single plane seen from one side only.
+            float mBackShare = 0.f;
+        };
+
+        /// Finds the handle as what sticks out of the leaf's faces: the triangles off the slab that holds most of the
+        /// leaf's area, if they are a small part of it and sit well to one side.
+        int findHandleEnd(const std::vector<TriangleCollector::Triangle>& triangles, bool alongX,
+            const osg::BoundingBox& bounds, VFS::Path::NormalizedView model, DoorShape& shape)
+        {
+            const int w = alongX ? 0 : 1;
+            const int t = alongX ? 1 : 0;
+            std::vector<TriangleCollector::Triangle> sorted = triangles;
+            std::sort(sorted.begin(), sorted.end(),
+                [t](const auto& a, const auto& b) { return a.mCentroid[t] < b.mCentroid[t]; });
+            float total = 0.f;
+            for (const auto& triangle : sorted)
+                total += triangle.mArea;
+            if (total <= 0.f)
+                return 0;
+            // The slab: between the tenth and ninetieth area percentiles across the leaf.
+            float low = sorted.front().mCentroid[t];
+            float high = sorted.back().mCentroid[t];
+            float sum = 0.f;
+            bool lowFound = false;
+            for (const auto& triangle : sorted)
+            {
+                sum += triangle.mArea;
+                if (!lowFound && sum >= 0.1f * total)
+                {
+                    low = triangle.mCentroid[t];
+                    lowFound = true;
+                }
+                if (sum >= 0.9f * total)
+                {
+                    high = triangle.mCentroid[t];
+                    break;
+                }
+            }
+            const float margin = std::max(1.f, 0.1f * (high - low));
+            shape.mLeafThickness = high - low;
+            float front = 0.f;
+            float back = 0.f;
+            for (const auto& triangle : sorted)
+            {
+                if (triangle.mNormal[t] > 0.5f)
+                    front += triangle.mArea;
+                else if (triangle.mNormal[t] < -0.5f)
+                    back += triangle.mArea;
+            }
+            shape.mBackShare = front + back > 0.f ? std::min(front, back) / (front + back) : 0.f;
+            float outArea = 0.f;
+            float outW = 0.f;
+            for (const auto& triangle : sorted)
+            {
+                if (triangle.mCentroid[t] >= low - margin && triangle.mCentroid[t] <= high + margin)
+                    continue;
+                outArea += triangle.mArea;
+                outW += triangle.mCentroid[w] * triangle.mArea;
+            }
+            const float width = bounds._max[w] - bounds._min[w];
+            const float center = 0.5f * (bounds._max[w] + bounds._min[w]);
+            int end = 0;
+            float where = 0.f;
+            if (outArea > 0.f && outArea < 0.3f * total)
+            {
+                where = outW / outArea;
+                if (std::abs(where - center) > 0.15f * width)
+                    end = where > center ? 1 : -1;
+            }
+            Log(Debug::Info) << "DoorPortal: door model " << model.value() << ": " << sorted.size()
+                             << " triangles, sticking out " << outArea / total * 100.f << "% of the area, at "
+                             << (width > 0.f ? (where - center) / width : 0.f) << " of the width: handle at end " << end;
+            return end;
+        }
+
+        const DoorShape& getModelShape(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model)
+        {
+            static std::map<std::string, DoorShape, std::less<>> cache;
+            const auto found = cache.find(model.value());
+            if (found != cache.end())
+                return found->second;
+            DoorShape shape;
+            try
+            {
+                shape.mBounds = getLocalBounds(sceneManager, model);
+                if (shape.mBounds.valid())
+                {
+                    shape.mAlongX = shape.mBounds.xMax() - shape.mBounds.xMin()
+                        >= shape.mBounds.yMax() - shape.mBounds.yMin();
+                    osg::ref_ptr<const osg::Node> node = sceneManager.getTemplate(model);
+                    TriangleCollector collector;
+                    // The visitor only reads the node.
+                    const_cast<osg::Node*>(node.get())->accept(collector);
+                    shape.mHandleEnd = findHandleEnd(collector.mTriangles, shape.mAlongX, shape.mBounds, model, shape);
+                }
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Warning) << "DoorPortal: can't measure door model " << model.value() << ": " << e.what();
+            }
+            return cache.emplace(std::string(model.value()), shape).first->second;
+        }
+
+        const DoorShape& getDoorShape(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door)
+        {
+            return getModelShape(sceneManager, door.getClass().getCorrectedModel(door));
+        }
+
+        osg::Vec3f makeHinge(const DoorShape& shape, int end)
+        {
+            osg::Vec3f hinge = shape.mBounds.center();
+            if (shape.mAlongX)
+                hinge.x() = end < 0 ? shape.mBounds.xMin() : shape.mBounds.xMax();
+            else
+                hinge.y() = end < 0 ? shape.mBounds.yMin() : shape.mBounds.yMax();
+            return hinge;
         }
 
         /// The point the two doors are glued at: middle of the door's footprint, at floor level, as it stands shut.
@@ -267,38 +438,40 @@ namespace MWRender
         return world.zMax() - world.zMin() < 0.5f * across;
     }
 
+    std::string describeDoorModel(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model)
+    {
+        const DoorShape& shape = getModelShape(sceneManager, model);
+        if (!shape.mBounds.valid())
+            return "invalid,,,,";
+        const osg::Vec3f size = shape.mBounds._max - shape.mBounds._min;
+        const float width = shape.mAlongX ? size.x() : size.y();
+        const float thickness = shape.mAlongX ? size.y() : size.x();
+        return std::to_string(width) + "," + std::to_string(size.z()) + "," + std::to_string(thickness) + ","
+            + std::to_string(shape.mHandleEnd) + "," + (shape.mHandleEnd != 0 ? "found" : "unknown") + ","
+            + std::to_string(shape.mLeafThickness) + "," + std::to_string(shape.mBackShare);
+    }
+
     DoorSwing getDoorSwing(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door, const osg::Vec3f& point)
     {
         DoorSwing best;
-        osg::BoundingBox local;
-        try
-        {
-            local = getDoorBounds(sceneManager, door);
-        }
-        catch (const std::exception&)
-        {
-            return best;
-        }
-        if (!local.valid())
+        const DoorShape& shape = getDoorShape(sceneManager, door);
+        if (!shape.mBounds.valid())
             return best;
         const ESM::Position& shut = door.getCellRef().getPosition();
-        const osg::Vec3f center = local.center();
-        // The hinge sits at one end of the leaf's wider side, in the middle of its thickness.
-        const bool alongX = local.xMax() - local.xMin() >= local.yMax() - local.yMin();
+        const osg::Vec3f center = shape.mBounds.center();
         osg::Vec3f towards = point - shut.asVec3();
         towards.z() = 0.f;
         float bestScore = -std::numeric_limits<float>::max();
         for (const float sign : { 1.f, -1.f })
         {
-            for (const float end : { -1.f, 1.f })
+            for (const int end : { -1, 1 })
             {
+                // Hinged on the side away from the handle, when the handle was found.
+                if (shape.mHandleEnd != 0 && end == shape.mHandleEnd)
+                    continue;
                 DoorSwing swing;
                 swing.mSign = sign;
-                swing.mHinge = center;
-                if (alongX)
-                    swing.mHinge.x() = end < 0.f ? local.xMin() : local.xMax();
-                else
-                    swing.mHinge.y() = end < 0.f ? local.yMin() : local.yMax();
+                swing.mHinge = makeHinge(shape, end);
                 ESM::Position open = shut;
                 open.rot[2] += sign * static_cast<float>(osg::PI_2);
                 const osg::Vec3f openPosition = getSwungDoorPosition(door, swing, open.rot[2]);
@@ -323,27 +496,14 @@ namespace MWRender
         const float turned = pos.rot[2] - door.getCellRef().getPosition().rot[2];
         if (std::abs(turned) < 1e-4f)
             return std::nullopt;
-        osg::BoundingBox local;
-        try
-        {
-            local = getDoorBounds(sceneManager, door);
-        }
-        catch (const std::exception&)
-        {
+        const DoorShape& shape = getDoorShape(sceneManager, door);
+        if (!shape.mBounds.valid())
             return std::nullopt;
-        }
-        if (!local.valid())
-            return std::nullopt;
-        const bool alongX = local.xMax() - local.xMin() >= local.yMax() - local.yMin();
-        for (const float end : { -1.f, 1.f })
+        for (const int end : { -1, 1 })
         {
             DoorSwing swing;
             swing.mSign = turned > 0.f ? 1.f : -1.f;
-            swing.mHinge = local.center();
-            if (alongX)
-                swing.mHinge.x() = end < 0.f ? local.xMin() : local.xMax();
-            else
-                swing.mHinge.y() = end < 0.f ? local.yMin() : local.yMax();
+            swing.mHinge = makeHinge(shape, end);
             if ((getSwungDoorPosition(door, swing, pos.rot[2]) - pos.asVec3()).length() < 1.f)
                 return swing;
         }
@@ -408,6 +568,7 @@ namespace MWRender
             mRoot = nullptr;
         }
         mLookCallback = nullptr;
+        mFarDoorNode = nullptr;
         mOpen = false;
         mDoor = MWWorld::Ptr();
         mFarDoor = MWWorld::Ptr();
@@ -420,6 +581,16 @@ namespace MWRender
             mFailedDoor = MWWorld::Ptr();
         if (!mDoor.isEmpty() && mDoor.getCell() == cell)
             clear();
+    }
+
+    void DoorPortal::showFarDoor(bool show)
+    {
+        if (mFarDoorNode == nullptr || mFarDoor.isEmpty())
+            return;
+        mFarDoorNode->setNodeMask(show ? ~0u : 0u);
+        if (show)
+            mFarDoorNode->setMatrix(
+                makeObjectMatrix(mFarDoor.getRefData().getPosition(), mFarDoor.getCellRef().getScale()));
     }
 
     void DoorPortal::setOpen(bool open)
@@ -656,6 +827,20 @@ namespace MWRender
                 return true;
             });
         }
+
+        // The far door, drawn where it stands when asked to (showFarDoor).
+        mFarDoorNode = new osg::MatrixTransform;
+        mFarDoorNode->setNodeMask(0u);
+        mFarDoorNode->addCullCallback(new SceneUtil::LightListCallback);
+        try
+        {
+            sceneManager.getInstance(farDoor.getClass().getCorrectedModel(farDoor), mFarDoorNode);
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "DoorPortal: failed to load the far door: " << e.what();
+        }
+        farSpace->addChild(mFarDoorNode);
 
         mParent->addChild(root);
         mRoot = root;

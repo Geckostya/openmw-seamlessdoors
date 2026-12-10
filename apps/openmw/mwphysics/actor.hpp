@@ -42,6 +42,11 @@ namespace MWPhysics
 
         bool getCollisionMode() const { return mInternalCollisionMode; }
 
+        /// Walking through the doorway of a seamless door: the actor goes through the walls around it (the building's
+        /// shell often closes the doorway right behind the door), level, wherever it looks.
+        void setPassingDoorway(bool passing) { mPassingDoorway = passing; }
+        bool isPassingDoorway() const { return mPassingDoorway; }
+
         btConvexShape* getConvexShape() const { return mConvexShape; }
 
         /**
@@ -187,6 +192,7 @@ namespace MWPhysics
         bool mOnSlope;
         bool mInternalCollisionMode;
         bool mExternalCollisionMode;
+        bool mPassingDoorway = false;
         bool mActive;
 
         PhysicsTaskScheduler* mTaskScheduler;

@@ -95,7 +95,7 @@ namespace MWPhysics
         const bool mWasOnGround;
         const bool mIsAquatic;
         const bool mWaterCollision;
-        const bool mSkipCollisionDetection;
+        bool mSkipCollisionDetection;
         const bool mIsPlayer;
     };
 

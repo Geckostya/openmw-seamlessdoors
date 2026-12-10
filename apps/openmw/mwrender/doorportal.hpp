@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <osg/Matrix>
@@ -11,11 +12,13 @@
 #include <osg/ref_ptr>
 
 #include <components/esm/refid.hpp>
+#include <components/vfs/pathutil.hpp>
 
 #include "../mwworld/ptr.hpp"
 
 namespace osg
 {
+    class MatrixTransform;
     class Group;
     class Node;
 }
@@ -62,6 +65,9 @@ namespace MWRender
         /// The hinge, in the model's own (unscaled) coordinates.
         osg::Vec3f mHinge;
     };
+
+    /// "width,height,thickness,handle end,found|unknown" of a door model, for listing doors.
+    std::string describeDoorModel(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model);
 
     /// The swing that, from shut, brings @a door's leaf towards @a point.
     DoorSwing getDoorSwing(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door, const osg::Vec3f& point);
@@ -117,8 +123,12 @@ namespace MWRender
         bool isActive() const { return mRoot != nullptr; }
         const MWWorld::Ptr& getDoor() const { return mDoor; }
         MWWorld::CellStore* getDestination() const { return mDestination; }
-        /// The door of the far space that stands in this one's doorway, and is not drawn.
+        /// The door of the far space that stands in this one's doorway.
         const MWWorld::Ptr& getFarDoor() const { return mFarDoor; }
+
+        /// Draws the far door in the far space, as it stands now (the one door of the doorway, seen from its other
+        /// side), or hides it.
+        void showFarDoor(bool show);
 
         /// Maps the far space's coordinates into the player's space (the transform applied to the proxy).
         const osg::Matrix& getFarToNear() const { return mFarToNear; }
@@ -142,6 +152,7 @@ namespace MWRender
         TerrainFactory mTerrainFactory;
         osg::ref_ptr<osg::Group> mRoot;
         osg::ref_ptr<PortalLookCallback> mLookCallback;
+        osg::ref_ptr<osg::MatrixTransform> mFarDoorNode;
         bool mOpen = false;
         MWWorld::Ptr mDoor;
         MWWorld::Ptr mFarDoor;
