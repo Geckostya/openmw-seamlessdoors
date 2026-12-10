@@ -838,7 +838,9 @@ namespace MWWorld
             const float radius = mPhysics->getHalfExtents(player).x();
             const float limit = std::max(0.f, portal.getDoorwayHalfWidth() - radius);
             const float across = offset * lateral;
-            if (std::abs(across) > limit)
+            // Moving the player throws away that frame's walk: with no slack, rounding kept them a hair past the
+            // limit after each move, and moved them back every frame, so that they could not move at all.
+            if (std::abs(across) > limit + 1.f)
             {
                 const osg::Vec3f inside = playerPos.asVec3() - lateral * (across - std::copysign(limit, across));
                 mWorld.moveObject(player, inside);
