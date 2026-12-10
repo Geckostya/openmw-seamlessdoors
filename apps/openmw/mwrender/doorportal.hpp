@@ -102,14 +102,20 @@ namespace MWRender
     /// seen from a room, or another room) through its doorway while the door stands open, without loading that space
     /// as an active cell.
     ///
-    /// Technique (stencil portal in the main camera, no extra render passes):
-    ///  1. after the player's space is drawn, the door's mesh as it stands shut is drawn again with colour and depth
-    ///     writes off, marking its visible pixels in the stencil buffer: the doorway, minus what stands in front of
-    ///     it, such as the swung leaf;
-    ///  2. the same mesh is drawn once more where the stencil is set, with the far space's background colour (the
-    ///     sky) and depth forced to the far plane, which "opens" the doorway;
-    ///  3. the far space's objects (and land, outdoors), moved so that the far door coincides with this one
-    ///     (facing the other way), are drawn only where the stencil is set, lit by the far space's light.
+    /// Technique (stencil portal in the main camera, no extra render passes). The two spaces meet at one plane with
+    /// no thickness, the doorway's plane: the back face of this door's leaf, on which the far door's back face is
+    /// laid. In front of it everything is the player's space, past it everything is the far space, clipped at it.
+    ///  1. After the player's space is drawn, the doorway is marked in the stencil buffer: the shut door's mesh
+    ///     squashed flat onto the plane, where the player's space is behind it. Seen from in the doorway, also a
+    ///     frame around the door where the player's space has nothing close behind it (buildings are hollow past the
+    ///     end of their walls). Neither is cut by the camera's near plane (depth clamp), so the doorway holds right
+    ///     up to the eye.
+    ///  2. Where marked, the far space's background colour is painted and depth pushed to the far plane.
+    ///  3. The far space's objects (and land and sky, outdoors), lit by its own light, are drawn where marked.
+    ///  4. The doorway's depth is written, which hides what the player's space draws later (water, particles).
+    /// When the eye of the camera is already past the plane (a step ahead of the player, or behind them after they
+    /// have walked through), the far space is drawn over the whole screen instead, except where the player's space
+    /// is seen looking back through the door's shape.
     /// The proxy has no physics, scripts, AI or actors. It only exists in the main camera (Mask_DoorPortal).
     class DoorPortal
     {

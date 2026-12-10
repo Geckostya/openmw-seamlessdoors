@@ -400,6 +400,10 @@ namespace MWWorld
         int sDebugFrame = 0;
         int sDebugWalkFrame = -1;
         std::optional<std::pair<osg::Vec3f, osg::Vec3f>> sDebugPose;
+        // OPENMW_DOOR_PORTAL_POSES: several poses, taken one after another.
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> sDebugPoses;
+        CellStore* sDebugPoseCell = nullptr;
+        ESM::Position sDebugPoseStart;
         bool sDebugWalking = false;
 
         bool isDoorPortalEnabled()
@@ -526,6 +530,25 @@ namespace MWWorld
                                     + osg::Vec3f(0, 0, 2.f),
                                 osg::Vec3f(osg::DegreesToRadians(pitch), 0, rot.z() + osg::DegreesToRadians(yaw)) };
                         }
+                        // OPENMW_DOOR_PORTAL_POSES="side across yaw pitch;..." takes those poses in turn, from
+                        // frame 420 on, 40 frames each (shots: start 450, every 40).
+                        if (const char* poses = std::getenv("OPENMW_DOOR_PORTAL_POSES"))
+                        {
+                            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ inward;
+                            std::string_view rest(poses);
+                            while (!rest.empty())
+                            {
+                                const std::size_t end = std::min(rest.find(';'), rest.size());
+                                const std::string one(rest.substr(0, end));
+                                if (std::sscanf(one.c_str(), "%f %f %f %f", &side, &across, &yaw, &pitch) == 4)
+                                    sDebugPoses.emplace_back(
+                                        portal.getDoorwayCenter() + inward * side + lateral * across
+                                            + osg::Vec3f(0, 0, 2.f),
+                                        osg::Vec3f(
+                                            osg::DegreesToRadians(pitch), 0, rot.z() + osg::DegreesToRadians(yaw)));
+                                rest.remove_prefix(std::min(end + 1, rest.size()));
+                            }
+                        }
                         const Ptr player = mWorld.getPlayerPtr();
                         mWorld.rotateObject(player, rot);
                         mWorld.moveObject(player, spot);
@@ -557,6 +580,49 @@ namespace MWWorld
             mWorld.rotateObject(player, sDebugPose->second);
             mWorld.moveObject(player, sDebugPose->first);
             Log(Debug::Info) << "DoorPortal debug: posed at " << sDebugPose->first;
+        }
+        // Each pose is given in the space the run started in: go back there first if the last pose walked through.
+        if (frame >= 415 && (frame - 415) % 40 == 0 && static_cast<std::size_t>((frame - 415) / 40) < sDebugPoses.size())
+        {
+            const Ptr player = mWorld.getPlayerPtr();
+            if (sDebugPoseCell == nullptr)
+            {
+                sDebugPoseCell = player.getCell();
+                sDebugPoseStart = player.getRefData().getPosition();
+            }
+            else if (player.getCell() != sDebugPoseCell)
+                mWorld.changeToCell(sDebugPoseCell->getCell()->getId(), sDebugPoseStart, true);
+        }
+        if (frame >= 420 && (frame - 420) % 40 == 0 && static_cast<std::size_t>((frame - 420) / 40) < sDebugPoses.size())
+        {
+            const std::size_t index = static_cast<std::size_t>((frame - 420) / 40);
+            const auto& pose = sDebugPoses[index];
+            const Ptr player = mWorld.getPlayerPtr();
+            const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
+            // OPENMW_DOOR_PORTAL_NOWALK: nobody is carried through the doorway (debug: an eye past its plane).
+            if (std::getenv("OPENMW_DOOR_PORTAL_NOWALK") == nullptr && portal.isActive()
+                && (pose.first - portal.getDoorwayCenter()) * portal.getInwardNormal() > 0.f)
+            {
+                // Past the doorway's plane: the same spot in the far space.
+                const osg::Matrix nearToFar = osg::Matrix::inverse(portal.getFarToNear());
+                const osg::Vec3f position = pose.first * nearToFar;
+                const float yaw = pose.second.z();
+                const osg::Vec3f forward
+                    = osg::Matrix::transform3x3(osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f), nearToFar);
+                ESM::Position destination;
+                for (int i = 0; i < 3; ++i)
+                    destination.pos[i] = position[i];
+                destination.rot[0] = pose.second.x();
+                destination.rot[1] = 0.f;
+                destination.rot[2] = std::atan2(forward.x(), forward.y());
+                mPendingPortalWalk = PendingPortalWalk{ portal.getDoor().getCellRef().getDestCell(), destination };
+            }
+            else
+            {
+                mWorld.rotateObject(player, pose.second);
+                mWorld.moveObject(player, pose.first);
+            }
+            Log(Debug::Info) << "DoorPortal debug: pose " << index << " at " << pose.first;
         }
         // OPENMW_DOOR_PORTAL_TURN="N" turns the player around N frames after each walk through a door, to look back
         // through it (and walk back out, if they keep walking).
@@ -852,6 +918,9 @@ namespace MWWorld
 
         // Stepping onto the door plane, towards the far space.
         if (!open || !inDoorway || mPortalCooldown > 0.f || side < -crossDistance || lastSide >= -crossDistance)
+            return;
+
+        if (std::getenv("OPENMW_DOOR_PORTAL_NOWALK") != nullptr)
             return;
 
         // Mirror the player into the far space: same spot relative to the door, same view direction, just past the

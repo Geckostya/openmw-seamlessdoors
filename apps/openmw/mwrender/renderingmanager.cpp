@@ -701,7 +701,10 @@ namespace MWRender
         look.mFogColor = fog.getFogColor(false);
         look.mFogStart = fog.getFogStart(false);
         look.mFogEnd = fog.getFogEnd(false);
-        look.mBackground = look.mFogColor;
+        // Where a room has nothing to show in the doorway (past the end of its walls), it is dark, like the shadow
+        // in the thickness of a wall.
+        look.mBackground = osg::Vec4f(
+            osg::Vec3f(look.mFogColor.x(), look.mFogColor.y(), look.mFogColor.z()) * 0.15f, 1.f);
         return look;
     }
 
