@@ -1632,6 +1632,7 @@ namespace MWWorld
     {
         if (!paused)
         {
+            mWorldScene->applyPendingPortalWalk();
             doPhysics(duration, statsEpoch, frameNumber, stats);
         }
         else

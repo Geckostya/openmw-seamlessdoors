@@ -13,6 +13,8 @@
 #include <vector>
 
 #include <components/esm/exteriorcelllocation.hpp>
+#include <components/esm/position.hpp>
+#include <components/esm/refid.hpp>
 #include <components/misc/constants.hpp>
 
 namespace osg
@@ -117,6 +119,19 @@ namespace MWWorld
 
         std::optional<ChangeCellGridRequest> mChangeCellGridRequest;
 
+        // Door portal prototype: the door whose collision is removed so the player can step into its doorway,
+        // the player's signed distance to that doorway on the previous frame, and whether the current cell change
+        // is a walk through a portal (no fading, no loading screen).
+        Ptr mPortalDoorWithoutCollision;
+        float mPortalLastSide = 0.f;
+        bool mSeamlessCellChange = false;
+        struct PendingPortalWalk
+        {
+            ESM::RefId mCell;
+            ESM::Position mPosition;
+        };
+        std::optional<PendingPortalWalk> mPendingPortalWalk;
+
         void insertCell(CellStore& cell, Loading::Listener* loadingListener,
             const DetourNavigator::UpdateGuard* navigatorUpdateGuard);
 
@@ -131,6 +146,8 @@ namespace MWWorld
         void preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
         /// Prototype: show the interior behind the closest load door through its opening.
         void updateDoorPortal();
+        void restorePortalDoorCollision();
+        void walkThroughDoorPortal();
         void preloadExteriorGrid(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
         void preloadFastTravelDestinations(
             const osg::Vec3f& playerPos, std::vector<PositionCellGrid>& exteriorPositions);
@@ -184,6 +201,10 @@ namespace MWWorld
         void markCellAsUnchanged();
 
         void update(float duration);
+
+        /// Door portal prototype: carry out a walk through a door portal detected during the last update. Must run
+        /// before the physics step, like a door activation would, or the physics would put the player back.
+        void applyPendingPortalWalk();
 
         void addObjectToScene(const Ptr& ptr);
         ///< Add an object that already exists in the world model to the scene.

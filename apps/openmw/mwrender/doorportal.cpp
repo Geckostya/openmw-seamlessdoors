@@ -1,5 +1,7 @@
 #include "doorportal.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 
@@ -242,6 +244,24 @@ namespace MWRender
 
         if (!doorBounds.valid())
             return false;
+
+        {
+            const osg::Matrix doorMatrix
+                = makeObjectMatrix(door.getCellRef().getPosition(), door.getCellRef().getScale());
+            mDoorwayCenter = osg::Vec3f(doorBounds.center().x(), doorBounds.center().y(), doorBounds.zMin())
+                * doorMatrix;
+            // Where the door leads, seen from the street, is on the inner side.
+            osg::Vec3f inward = (door.getCellRef().getDoorDest().asVec3() * mInteriorToExterior) - mDoorwayCenter;
+            inward.z() = 0.f;
+            if (inward.normalize() == 0.f)
+                return false;
+            mInwardNormal = inward;
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ mInwardNormal;
+            mDoorwayHalfWidth = 0.f;
+            for (unsigned int i = 0; i < 8; ++i)
+                mDoorwayHalfWidth = std::max(
+                    mDoorwayHalfWidth, std::abs((doorBounds.corner(i) * doorMatrix - mDoorwayCenter) * lateral));
+        }
         // A little thicker than the leaf so that its faces are never hidden by the leaf itself.
         doorBounds.xMin() -= 1.f;
         doorBounds.yMin() -= 1.f;

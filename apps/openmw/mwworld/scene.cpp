@@ -9,6 +9,7 @@
 
 #include <BulletCollision/CollisionDispatch/btCollisionObject.h>
 
+#include <osg/io_utils>
 #include <osg/ref_ptr>
 
 #include <components/debug/debuglog.hpp>
@@ -444,6 +445,87 @@ namespace MWWorld
         if (interior == nullptr)
             closestDoor = Ptr();
         mRendering.setDoorPortal(closestDoor, interior);
+
+        const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
+        if (!(portal.getDoor() == mPortalDoorWithoutCollision))
+        {
+            // Removing the door's collision was tried: the doorway often has no floor of its own and the player
+            // fell through. The door stays solid and the player is moved through once they touch it.
+            restorePortalDoorCollision();
+            mPortalDoorWithoutCollision = portal.getDoor();
+            mPortalLastSide = -std::numeric_limits<float>::max();
+        }
+        if (portal.isActive())
+            walkThroughDoorPortal();
+    }
+
+    void Scene::restorePortalDoorCollision()
+    {
+        if (mPortalDoorWithoutCollision.isEmpty())
+            return;
+        mPortalDoorWithoutCollision = Ptr();
+    }
+
+    void Scene::walkThroughDoorPortal()
+    {
+        // How close to the doorway's centre plane the player has to come. The player's collision shape stops
+        // them a bit in front of whatever is behind the door leaf, so the plane itself is often out of reach.
+        constexpr float triggerDistance = 45.f;
+        // Where the player ends up, measured from the interior's door into the room.
+        constexpr float arrivalDistance = 45.f;
+
+        const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
+        const Ptr player = mWorld.getPlayerPtr();
+        const ESM::Position& playerPos = player.getRefData().getPosition();
+        const osg::Vec3f offset = playerPos.asVec3() - portal.getDoorwayCenter();
+        const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ portal.getInwardNormal();
+        const float side = offset * portal.getInwardNormal();
+        const float lastSide = mPortalLastSide;
+        mPortalLastSide = side;
+
+        if (side < -triggerDistance || lastSide >= -triggerDistance)
+            return;
+        if (std::abs(offset * lateral) > portal.getDoorwayHalfWidth() || std::abs(offset.z()) > 128.f)
+            return;
+
+        // Mirror the player into the interior: same spot relative to the door, same view direction.
+        const osg::Matrix exteriorToInterior = osg::Matrix::inverse(portal.getInteriorToExterior());
+        const osg::Vec3f inwardInside = osg::Matrix::transform3x3(portal.getInwardNormal(), exteriorToInterior);
+        osg::Vec3f position = playerPos.asVec3() * exteriorToInterior;
+        position += inwardInside * (arrivalDistance - side);
+
+        const float yaw = playerPos.rot[2];
+        const osg::Vec3f forward
+            = osg::Matrix::transform3x3(osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f), exteriorToInterior);
+
+        ESM::Position destination;
+        destination.pos[0] = position.x();
+        destination.pos[1] = position.y();
+        destination.pos[2] = position.z();
+        destination.rot[0] = playerPos.rot[0];
+        destination.rot[1] = 0.f;
+        destination.rot[2] = std::atan2(forward.x(), forward.y());
+
+        const ESM::RefId destCell = portal.getDoor().getCellRef().getDestCell();
+        Log(Debug::Info) << "DoorPortal: walking through into " << portal.getInterior()->getCell()->getDisplayName()
+                         << ": side " << side << ", player " << playerPos.asVec3() << " yaw "
+                         << osg::RadiansToDegrees(yaw) << " -> " << position << " yaw "
+                         << osg::RadiansToDegrees(destination.rot[2]) << ", inward " << portal.getInwardNormal()
+                         << " -> " << inwardInside << ", forward -> " << forward;
+
+        mPendingPortalWalk = PendingPortalWalk{ destCell, destination };
+    }
+
+    void Scene::applyPendingPortalWalk()
+    {
+        if (!mPendingPortalWalk.has_value())
+            return;
+        const PendingPortalWalk walk = *mPendingPortalWalk;
+        mPendingPortalWalk.reset();
+
+        mSeamlessCellChange = true;
+        mWorld.changeToCell(walk.mCell, walk.mPosition, true);
+        mSeamlessCellChange = false;
     }
 
     void Scene::unloadCell(CellStore* cell, const DetourNavigator::UpdateGuard* navigatorUpdateGuard)
@@ -451,6 +533,10 @@ namespace MWWorld
         if (mActiveCells.find(cell) == mActiveCells.end())
             return;
         Log(Debug::Info) << "Unloading cell " << cell->getCell()->getDescription();
+
+        // The door's physics go away with the cell; nothing to restore.
+        if (!mPortalDoorWithoutCollision.isEmpty() && mPortalDoorWithoutCollision.getCell() == cell)
+            mPortalDoorWithoutCollision = Ptr();
 
         ListAndResetObjectsVisitor visitor;
 
@@ -1017,11 +1103,15 @@ namespace MWWorld
         std::string_view cellName, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
         CellStore& cell = mWorld.getWorldModel().getInterior(cellName);
-        bool useFading = (mCurrentCell != nullptr);
+        bool useFading = (mCurrentCell != nullptr) && !mSeamlessCellChange;
         if (useFading)
             MWBase::Environment::get().getWindowManager()->fadeScreenOut(0.5);
 
-        Loading::Listener* loadingListener = MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+        // Walking through a door portal: the interior was on screen already, do not hide it behind a loading screen.
+        Loading::Listener silentListener;
+        Loading::Listener* loadingListener = mSeamlessCellChange
+            ? &silentListener
+            : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         loadingListener->setLabel("#{OMWEngine:LoadingInterior}");
         Loading::ScopedLoad load(loadingListener);
 

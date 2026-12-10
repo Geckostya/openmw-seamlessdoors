@@ -2,6 +2,7 @@
 #define OPENMW_MWRENDER_DOORPORTAL_H
 
 #include <osg/Matrix>
+#include <osg/Vec3f>
 #include <osg/ref_ptr>
 
 #include "../mwworld/ptr.hpp"
@@ -55,6 +56,12 @@ namespace MWRender
         /// Maps interior coordinates into the exterior (the transform applied to the proxy).
         const osg::Matrix& getInteriorToExterior() const { return mInteriorToExterior; }
 
+        /// The doorway in exterior coordinates: a point in the middle of the door at floor level, the horizontal
+        /// direction from the street into the room, and half the width of the opening.
+        const osg::Vec3f& getDoorwayCenter() const { return mDoorwayCenter; }
+        const osg::Vec3f& getInwardNormal() const { return mInwardNormal; }
+        float getDoorwayHalfWidth() const { return mDoorwayHalfWidth; }
+
     private:
         bool build(const MWWorld::Ptr& door, MWWorld::CellStore& interior);
 
@@ -66,6 +73,9 @@ namespace MWRender
         // Set when building failed, so that we do not retry every frame for the same door.
         MWWorld::Ptr mFailedDoor;
         osg::Matrix mInteriorToExterior;
+        osg::Vec3f mDoorwayCenter;
+        osg::Vec3f mInwardNormal;
+        float mDoorwayHalfWidth = 0.f;
     };
 }
 
