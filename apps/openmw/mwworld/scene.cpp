@@ -456,10 +456,15 @@ namespace MWWorld
             if (const char* snap = std::getenv("OPENMW_DOOR_PORTAL_SNAP"))
             {
                 const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
+                // OPENMW_DOOR_PORTAL_SNAPMODEL="velothi" only counts doors whose model has that in its path.
+                const char* modelFilter = std::getenv("OPENMW_DOOR_PORTAL_SNAPMODEL");
                 std::vector<std::pair<float, Ptr>> doors;
                 for (CellStore* cellStore : mActiveCells)
                 {
                     cellStore->forEachType<ESM::Door>([&](const Ptr& door) {
+                        if (modelFilter != nullptr
+                            && door.getClass().getCorrectedModel(door).value().find(modelFilter) == std::string::npos)
+                            return true;
                         if (door.getRefData().getBaseNode() != nullptr && mWorld.isSeamlessDoor(door)
                             && !door.getCellRef().isLocked() && door.getCellRef().getTrap().empty())
                             doors.emplace_back((door.getRefData().getPosition().asVec3() - playerPos).length2(), door);

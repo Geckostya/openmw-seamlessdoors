@@ -1,12 +1,14 @@
 #include "door.hpp"
 
 #include <cmath>
+#include <optional>
 
 #include <MyGUI_TextIterator.h>
 #include <MyGUI_UString.h>
 
 #include <components/esm3/doorstate.hpp>
 #include <components/esm3/loaddoor.hpp>
+#include <components/resource/resourcesystem.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
@@ -30,6 +32,7 @@
 #include "../mwgui/tooltips.hpp"
 
 #include "../mwrender/animation.hpp"
+#include "../mwrender/doorportal.hpp"
 #include "../mwrender/objects.hpp"
 #include "../mwrender/renderinginterface.hpp"
 #include "../mwrender/vismask.hpp"
@@ -60,7 +63,14 @@ namespace MWClass
     {
         if (!model.empty())
         {
-            renderingInterface.getObjects().insertModel(ptr, model);
+            // Seamless doors whose leaf is a single face are drawn as a two-sided door fitted into their place.
+            std::optional<MWRender::DoorModelSwap> swap;
+            if (ptr.getCellRef().getTeleport() && MWBase::Environment::get().getWorld()->isSeamlessDoor(ptr))
+                swap = MWRender::getDoorModelSwap(*MWBase::Environment::get().getResourceSystem()->getSceneManager(),
+                    VFS::Path::Normalized(model));
+            renderingInterface.getObjects().insertModel(ptr, swap ? std::string(swap->mModel.value()) : model);
+            if (swap)
+                MWRender::wrapDoorModel(*ptr.getRefData().getBaseNode(), swap->mLocal);
             ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Static);
         }
     }

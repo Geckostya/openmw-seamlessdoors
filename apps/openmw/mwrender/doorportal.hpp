@@ -66,6 +66,21 @@ namespace MWRender
         osg::Vec3f mHinge;
     };
 
+    /// A seamless door's model drawn in place of one whose leaf is a single face: a vanilla two-sided door, fitted
+    /// into the original's bounds by @a mLocal (in the original model's coordinates). Collision stays the original's.
+    struct DoorModelSwap
+    {
+        VFS::Path::Normalized mModel;
+        osg::Matrix mLocal;
+    };
+
+    /// The swap for door model @a original, if there is one (OPENMW_DOOR_PORTAL_SWAP=0 turns them all off).
+    std::optional<DoorModelSwap> getDoorModelSwap(
+        Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original);
+
+    /// Moves what was put under @a node into a transform by @a local.
+    void wrapDoorModel(osg::Group& node, const osg::Matrix& local);
+
     /// "width,height,thickness,handle end,found|unknown" of a door model, for listing doors.
     std::string describeDoorModel(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model);
 

@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 
 #include <osg/ColorMask>
 #include <osg/ComputeBoundsVisitor>
@@ -238,9 +239,21 @@ namespace MWRender
             return cache.emplace(std::string(model.value()), shape).first->second;
         }
 
+        int findSwappedHandleEnd(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original,
+            const DoorShape& shape);
+
+        /// The door's own model's shape, with the handle of the model drawn in its place if that is swapped.
         const DoorShape& getDoorShape(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door)
         {
-            return getModelShape(sceneManager, door.getClass().getCorrectedModel(door));
+            static std::map<std::string, DoorShape, std::less<>> cache;
+            const VFS::Path::Normalized model = door.getClass().getCorrectedModel(door);
+            const auto found = cache.find(model.value());
+            if (found != cache.end())
+                return found->second;
+            DoorShape shape = getModelShape(sceneManager, model);
+            if (const int swapped = findSwappedHandleEnd(sceneManager, model, shape); swapped != 0)
+                shape.mHandleEnd = swapped;
+            return cache.emplace(std::string(model.value()), shape).first->second;
         }
 
         osg::Vec3f makeHinge(const DoorShape& shape, int end)
@@ -436,6 +449,146 @@ namespace MWRender
             world.expandBy(local.corner(i) * rotation);
         const float across = std::min(world.xMax() - world.xMin(), world.yMax() - world.yMin());
         return world.zMax() - world.zMin() < 0.5f * across;
+    }
+
+    namespace
+    {
+        // One-sided load door leaves and the vanilla two-sided doors drawn instead (see doors/DOORS.md).
+        // OPENMW_DOOR_PORTAL_SWAPS="original=replacement;..." adds to or overrides these, for trying pairs out.
+        std::map<std::string, std::string, std::less<>> makeDoorSwaps()
+        {
+            std::map<std::string, std::string, std::less<>> swaps{
+                { "meshes/d/hlaalu_loaddoor_ 01.nif", "meshes/d/in_hlaalu_door.nif" },
+                { "meshes/d/hlaalu_loaddoor_ 02.nif", "meshes/d/in_hlaalu_door.nif" },
+                { "meshes/i/in_hlaalu_loaddoor_01.nif", "meshes/d/in_hlaalu_door.nif" },
+                { "meshes/i/in_hlaalu_loaddoor_02.nif", "meshes/d/in_hlaalu_door.nif" },
+                { "meshes/d/ex_common_door_01.nif", "meshes/d/in_c_door_wood_square.nif" },
+                { "meshes/d/in_mh_door_01.nif", "meshes/d/in_mh_door_02.nif" },
+                { "meshes/d/ex_mh_door_02.nif", "meshes/d/in_mh_door_02.nif" },
+                { "meshes/x/ex_mh_door_01.nif", "meshes/d/in_mh_door_02.nif" },
+                { "meshes/d/ex_velothi_loaddoor_01.nif", "meshes/d/in_velothismall_ndoor_01.nif" },
+                { "meshes/d/ex_velothi_loaddoor_02.nif", "meshes/d/in_velothismall_ndoor_01.nif" },
+                { "meshes/d/ex_imp_loaddoor_01.nif", "meshes/d/in_impsmall_loaddoor_01.nif" },
+                { "meshes/d/ex_imp_loaddoor_02.nif", "meshes/d/in_impsmall_loaddoor_01.nif" },
+                { "meshes/d/ex_imp_loaddoor_03.nif", "meshes/d/in_impsmall_loaddoor_01.nif" },
+                { "meshes/d/ex_cave_door_01.nif", "meshes/d/door_cavern_doors00.nif" },
+                { "meshes/d/ex_nord_door_01.nif", "meshes/d/ex_colony_door06.nif" },
+                { "meshes/d/ex_nord_door_02.nif", "meshes/d/ex_colony_door06.nif" },
+                { "meshes/d/ex_colony_door01.nif", "meshes/d/ex_colony_door06.nif" },
+                { "meshes/d/ex_colony_door02.nif", "meshes/d/ex_colony_door06.nif" },
+                { "meshes/d/ex_colony_door03.nif", "meshes/d/ex_colony_door06.nif" },
+                { "meshes/d/ex_colony_door04.nif", "meshes/d/ex_colony_door06.nif" },
+                { "meshes/d/ex_colony_door05.nif", "meshes/d/ex_colony_door06.nif" },
+            };
+            if (const char* extra = std::getenv("OPENMW_DOOR_PORTAL_SWAPS"))
+            {
+                std::string_view rest(extra);
+                while (!rest.empty())
+                {
+                    const std::size_t end = std::min(rest.find(';'), rest.size());
+                    const std::string_view pair = rest.substr(0, end);
+                    const std::size_t equals = pair.find('=');
+                    if (equals != std::string_view::npos)
+                    {
+                        const VFS::Path::Normalized original(pair.substr(0, equals));
+                        const VFS::Path::Normalized replacement(pair.substr(equals + 1));
+                        if (replacement.value().empty())
+                            swaps.erase(std::string(original.value()));
+                        else
+                            swaps[std::string(original.value())] = replacement.value();
+                    }
+                    rest.remove_prefix(std::min(end + 1, rest.size()));
+                }
+            }
+            return swaps;
+        }
+    }
+
+    std::optional<DoorModelSwap> getDoorModelSwap(
+        Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original)
+    {
+        static const bool enabled = [] {
+            const char* value = std::getenv("OPENMW_DOOR_PORTAL_SWAP");
+            return value == nullptr || std::string_view(value) != "0";
+        }();
+        if (!enabled)
+            return std::nullopt;
+        static const std::map<std::string, std::string, std::less<>> swaps = makeDoorSwaps();
+        static std::map<std::string, std::optional<DoorModelSwap>, std::less<>> cache;
+        const auto cached = cache.find(original.value());
+        if (cached != cache.end())
+            return cached->second;
+        std::optional<DoorModelSwap>& result = cache[std::string(original.value())];
+        const auto found = swaps.find(original.value());
+        if (found == swaps.end())
+            return result;
+        const VFS::Path::Normalized replacementPath(found->second);
+        const DoorShape& from = getModelShape(sceneManager, original);
+        const DoorShape& to = getModelShape(sceneManager, replacementPath);
+        if (!from.mBounds.valid() || !to.mBounds.valid())
+            return result;
+
+        // Turn the replacement so that its leaf lies along the same axis, stretch it to the original's width and
+        // height (keeping its own thickness), and stand it where the original stands.
+        osg::Matrix local;
+        if (from.mAlongX != to.mAlongX)
+            local = osg::Matrix::rotate(static_cast<float>(osg::PI_2), osg::Vec3f(0, 0, 1));
+        osg::BoundingBox turned;
+        for (unsigned int i = 0; i < 8; ++i)
+            turned.expandBy(to.mBounds.corner(i) * local);
+        const osg::Vec3f fromSize = from.mBounds._max - from.mBounds._min;
+        const osg::Vec3f turnedSize = turned._max - turned._min;
+        osg::Vec3f scale(1.f, 1.f, fromSize.z() / turnedSize.z());
+        if (from.mAlongX)
+            scale.x() = fromSize.x() / turnedSize.x();
+        else
+            scale.y() = fromSize.y() / turnedSize.y();
+        local = local * osg::Matrix::scale(scale);
+        osg::BoundingBox fitted;
+        for (unsigned int i = 0; i < 8; ++i)
+            fitted.expandBy(to.mBounds.corner(i) * local);
+        const osg::Vec3f offset(from.mBounds.center().x() - fitted.center().x(),
+            from.mBounds.center().y() - fitted.center().y(), from.mBounds.zMin() - fitted.zMin());
+        local = local * osg::Matrix::translate(offset);
+        result = DoorModelSwap{ replacementPath, local };
+        Log(Debug::Info) << "DoorPortal: drawing " << original.value() << " as " << replacementPath.value()
+                         << ", stretched " << scale;
+        return result;
+    }
+
+    namespace
+    {
+        int findSwappedHandleEnd(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original,
+            const DoorShape& shape)
+        {
+            const std::optional<DoorModelSwap> swap = getDoorModelSwap(sceneManager, original);
+            if (!swap || !shape.mBounds.valid())
+                return 0;
+            const DoorShape& drawn = getModelShape(sceneManager, swap->mModel);
+            if (drawn.mHandleEnd == 0)
+                return 0;
+            // The drawn model's handle end, carried into the door's own model's coordinates.
+            osg::Vec3f handle = drawn.mBounds.center();
+            if (drawn.mAlongX)
+                handle.x() = drawn.mHandleEnd < 0 ? drawn.mBounds.xMin() : drawn.mBounds.xMax();
+            else
+                handle.y() = drawn.mHandleEnd < 0 ? drawn.mBounds.yMin() : drawn.mBounds.yMax();
+            handle = handle * swap->mLocal;
+            const int w = shape.mAlongX ? 0 : 1;
+            return handle[w] > shape.mBounds.center()[w] ? 1 : -1;
+        }
+    }
+
+    void wrapDoorModel(osg::Group& node, const osg::Matrix& local)
+    {
+        osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(local);
+        transform->setName("Door Model Swap");
+        while (node.getNumChildren() > 0)
+        {
+            transform->addChild(node.getChild(0));
+            node.removeChild(0u);
+        }
+        node.addChild(transform);
     }
 
     std::string describeDoorModel(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model)
@@ -809,7 +962,12 @@ namespace MWRender
                 transform->addCullCallback(new SceneUtil::LightListCallback);
                 try
                 {
-                    sceneManager.getInstance(model, transform);
+                    std::optional<DoorModelSwap> swap;
+                    if (ptr.getType() == ESM::Door::sRecordId && ptr.getCellRef().getTeleport())
+                        swap = getDoorModelSwap(sceneManager, model);
+                    sceneManager.getInstance(swap ? swap->mModel : model, transform);
+                    if (swap)
+                        wrapDoorModel(*transform, swap->mLocal);
                     if (ptr.getType() == ESM::Light::sRecordId)
                     {
                         SceneUtil::addLight(transform, SceneUtil::LightCommon(*ptr.get<ESM::Light>()->mBase),
@@ -834,7 +992,14 @@ namespace MWRender
         mFarDoorNode->addCullCallback(new SceneUtil::LightListCallback);
         try
         {
-            sceneManager.getInstance(farDoor.getClass().getCorrectedModel(farDoor), mFarDoorNode);
+            const VFS::Path::Normalized farModel = farDoor.getClass().getCorrectedModel(farDoor);
+            if (const std::optional<DoorModelSwap> swap = getDoorModelSwap(sceneManager, farModel))
+            {
+                sceneManager.getInstance(swap->mModel, mFarDoorNode);
+                wrapDoorModel(*mFarDoorNode, swap->mLocal);
+            }
+            else
+                sceneManager.getInstance(farModel, mFarDoorNode);
         }
         catch (const std::exception& e)
         {
