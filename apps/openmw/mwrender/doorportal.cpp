@@ -15,6 +15,8 @@
 #include <osg/io_utils>
 #include <osg/MatrixTransform>
 #include <osg/PolygonOffset>
+#include <osg/Projection>
+#include <osg/Switch>
 #include <osg/Program>
 #include <osg/Shader>
 #include <osg/Stencil>
@@ -430,9 +432,11 @@ namespace MWRender
             stateSet->setAttributeAndModes(
                 new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0.0, 1.0, false), sForced);
             // The mask is the shut door's mesh: pull it a little towards the camera so that it is not lost to depth
-            // fighting with the door drawn in the scene while that one is still nearly shut.
+            // fighting with the door drawn in the scene while that one is still nearly shut. A constant pull only:
+            // one by slope pulls it through the door frame when seen along the wall, and the far space shows
+            // through a crack between the frame and the wall.
             const float sign = SceneUtil::AutoDepth::isReversed() ? 1.f : -1.f;
-            stateSet->setAttributeAndModes(new osg::PolygonOffset(sign * 1.f, sign * 4.f), sForced);
+            stateSet->setAttributeAndModes(new osg::PolygonOffset(0.f, sign * 4.f), sForced);
 
             osg::ref_ptr<osg::Stencil> stencil = new osg::Stencil;
             stencil->setFunction(osg::Stencil::ALWAYS, sStencilRef, ~0u);
@@ -491,6 +495,85 @@ namespace MWRender
             stateSet->setRenderBinDetails(RenderBin_PortalFarSpace, "RenderBin");
             stateSet->setAttributeAndModes(makeStencilTest(), sForced);
             return stateSet;
+        }
+    }
+
+    /// Picks how the doorway is masked for the camera drawing it. Seen from in front, the doorway is where the shut
+    /// door's mesh would be. Right in front of the doorway and looking into it, the near plane cuts that mesh away and
+    /// the doorway fills the view: the whole screen is the far space. From behind the door's front face (just after
+    /// walking through, the camera stands in the door's thickness facing away), there is no doorway to see at all:
+    /// the mesh there would cover the screen with the far space seen from the wrong side.
+    class PortalSideCallback
+        : public SceneUtil::NodeCallback<PortalSideCallback, osg::Node*, osgUtil::CullVisitor*>
+    {
+    public:
+        PortalSideCallback(const osg::Vec3f& center, const osg::Vec3f& inward, float halfWidth, float height,
+            float outerFace, std::vector<osg::ref_ptr<osg::Switch>> switches)
+            : mCenter(center)
+            , mInward(inward)
+            , mHalfWidth(halfWidth)
+            , mHeight(height)
+            , mOuterFace(outerFace)
+            , mSwitches(std::move(switches))
+        {
+        }
+
+        void operator()(osg::Node* node, osgUtil::CullVisitor* cv)
+        {
+            const osg::Vec3f eye = cv->getEyeLocal();
+            const osg::Vec3f look = cv->getLookVectorLocal();
+            const osg::Vec3f offset = eye - mCenter;
+            const float side = offset * mInward;
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ mInward;
+            const bool inFront = std::abs(offset * lateral) <= mHalfWidth + 4.f && offset.z() >= -16.f
+                && offset.z() <= mHeight + 16.f;
+            const bool facing = look * mInward > 0.2f;
+
+            unsigned int shape = 0; // the door's mesh
+            if (inFront && facing && side > mOuterFace - 12.f)
+                shape = 1; // the whole screen
+            else if (side > mOuterFace - 0.5f)
+                return; // behind the door's front face: no doorway to see
+            for (osg::Switch* sw : mSwitches)
+                sw->setSingleChildOn(shape);
+            traverse(node, cv);
+        }
+
+    private:
+        osg::Vec3f mCenter;
+        osg::Vec3f mInward;
+        float mHalfWidth;
+        float mHeight;
+        float mOuterFace;
+        std::vector<osg::ref_ptr<osg::Switch>> mSwitches;
+    };
+
+    namespace
+    {
+        /// A quad over the whole screen.
+        osg::ref_ptr<osg::Node> makeFullScreen(bool depthAlways)
+        {
+            osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+            vertices->push_back(osg::Vec3f(-1, -1, 0));
+            vertices->push_back(osg::Vec3f(1, -1, 0));
+            vertices->push_back(osg::Vec3f(1, 1, 0));
+            vertices->push_back(osg::Vec3f(-1, 1, 0));
+            osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+            geometry->setVertexArray(vertices);
+            geometry->addPrimitiveSet(new osg::DrawArrays(GL_QUADS, 0, 4));
+            geometry->setCullingActive(false);
+            osg::ref_ptr<osg::MatrixTransform> view = new osg::MatrixTransform;
+            view->setReferenceFrame(osg::Transform::ABSOLUTE_RF);
+            view->addChild(geometry);
+            view->setCullingActive(false);
+            osg::ref_ptr<osg::Projection> projection = new osg::Projection(osg::Matrix::ortho2D(-1, 1, -1, 1));
+            projection->addChild(view);
+            projection->setCullingActive(false);
+            if (depthAlways)
+                projection->getOrCreateStateSet()->setAttributeAndModes(
+                    new SceneUtil::AutoDepth(osg::Depth::ALWAYS, 0.0, 1.0, false),
+                    osg::StateAttribute::ON | osg::StateAttribute::PROTECTED);
+            return projection;
         }
     }
 
@@ -1079,17 +1162,29 @@ namespace MWRender
 
         mLookCallback = new PortalLookCallback(mFarToNear);
 
+        osg::ref_ptr<osg::Switch> maskShape = new osg::Switch;
+        maskShape->addChild(doorTransform, true);
+        maskShape->addChild(makeFullScreen(true), false);
+        osg::ref_ptr<osg::Switch> resetShape = new osg::Switch;
+        resetShape->addChild(doorTransform, true);
+        resetShape->addChild(makeFullScreen(false), false);
+        osg::BoundingBox worldDoor;
+        for (unsigned int i = 0; i < 8; ++i)
+            worldDoor.expandBy(doorBounds.corner(i) * doorMatrix);
+        root->addCullCallback(new PortalSideCallback(mDoorwayCenter, mInwardNormal, mDoorwayHalfWidth,
+            worldDoor.zMax() - mDoorwayCenter.z(), mDoorwayOuterFace, { maskShape, resetShape }));
+
         osg::ref_ptr<osg::Group> mask = new osg::Group;
         mask->setName("Door Portal Stencil");
         mask->setStateSet(makeMaskStateSet());
-        mask->addChild(doorTransform);
+        mask->addChild(maskShape);
         root->addChild(mask);
 
         osg::ref_ptr<osg::Group> depthReset = new osg::Group;
         depthReset->setName("Door Portal Background");
         depthReset->setStateSet(makeDepthResetStateSet());
         depthReset->addCullCallback(mLookCallback);
-        depthReset->addChild(doorTransform);
+        depthReset->addChild(resetShape);
         root->addChild(depthReset);
 
         osg::ref_ptr<osg::MatrixTransform> farSpace = new osg::MatrixTransform(mFarToNear);

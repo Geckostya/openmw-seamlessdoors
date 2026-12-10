@@ -12,6 +12,7 @@
 
 #include <BulletCollision/CollisionDispatch/btCollisionObject.h>
 
+#include <osg/Transform>
 #include <osg/io_utils>
 #include <osg/ref_ptr>
 
@@ -45,6 +46,7 @@
 
 
 
+#include "../mwrender/animation.hpp"
 #include "../mwrender/camera.hpp"
 #include "../mwrender/doorportal.hpp"
 #include "../mwrender/landmanager.hpp"
@@ -377,6 +379,17 @@ namespace MWWorld
         mPreloader->updateCache(mRendering.getReferenceTime());
         preloadCells(duration);
         runDoorPortalDebug();
+        if (mPortalWalkFrames > 0 && std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr)
+        {
+            // What the last frames after a walk-through drew from (the camera is from the frame before this one).
+            --mPortalWalkFrames;
+            const SceneUtil::PositionAttitudeTransform* base = mWorld.getPlayerPtr().getRefData().getBaseNode();
+            Log(Debug::Info) << "DoorPortal debug: after walking through: camera "
+                             << mRendering.getCamera()->getPosition() << ", base node "
+                             << (base ? base->getPosition() : osg::Vec3f()) << ", player "
+                             << mWorld.getPlayerPtr().getRefData().getPosition().asVec3() << ", cell grid request "
+                             << mChangeCellGridRequest.has_value();
+        }
         updateDoorPortal(duration);
     }
 
@@ -407,6 +420,18 @@ namespace MWWorld
     bool isDoorPortalDebugWalking()
     {
         return sDebugWalking;
+    }
+
+    namespace
+    {
+        int sCaptureRequest = 0;
+    }
+
+    int takeDoorPortalCaptureRequest()
+    {
+        const int frames = sCaptureRequest;
+        sCaptureRequest = 0;
+        return frames;
     }
 
     std::vector<CellStore*> Scene::getPortalFarCells(const Ptr& door, CellStore& destination)
@@ -780,7 +805,22 @@ namespace MWWorld
         const bool inDoorway
             = std::abs(offset * lateral) <= portal.getDoorwayHalfWidth() && std::abs(offset.z()) <= 128.f;
 
-        setPlayerPassingDoorway(open && inDoorway && std::abs(side) < passDistance);
+        const bool passing = open && inDoorway && std::abs(side) < passDistance;
+        setPlayerPassingDoorway(passing);
+
+        // While passing through the walls, keep the player's body inside the doorway: walking along the wall
+        // there would take them into it, and out of the building when the walls catch them again.
+        if (passing)
+        {
+            const float radius = mPhysics->getHalfExtents(player).x();
+            const float limit = std::max(0.f, portal.getDoorwayHalfWidth() - radius);
+            const float across = offset * lateral;
+            if (std::abs(across) > limit)
+            {
+                const osg::Vec3f inside = playerPos.asVec3() - lateral * (across - std::copysign(limit, across));
+                mWorld.moveObject(player, inside);
+            }
+        }
 
         if (debug && inDoorway && std::abs(side) < 150.f && side != lastSide)
             Log(Debug::Info) << "DoorPortal debug: in the doorway, side " << side << " across " << offset * lateral;
@@ -817,6 +857,10 @@ namespace MWWorld
                          << std::max(0.f, crossDistance - side);
 
         mPendingPortalWalk = PendingPortalWalk{ destCell, destination };
+
+        // OPENMW_DOOR_PORTAL_CAPTURE=N saves the next N frames as drawn (like F12) on each walk-through.
+        static const int capture = static_cast<int>(getDoorPortalSetting("OPENMW_DOOR_PORTAL_CAPTURE", 0.f));
+        sCaptureRequest = capture;
     }
 
     void Scene::applyPendingPortalWalk()
@@ -835,6 +879,14 @@ namespace MWWorld
         // The view back through the door, in the frame of arrival: otherwise the doorway shows the wall behind the
         // door for a frame.
         mPortalCooldown = 0.2f;
+        mPortalWalkFrames = 4;
+        if (std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr)
+        {
+            const SceneUtil::PositionAttitudeTransform* base = mWorld.getPlayerPtr().getRefData().getBaseNode();
+            Log(Debug::Info) << "DoorPortal debug: just walked: base node "
+                             << (base ? base->getPosition() : osg::Vec3f()) << ", parents "
+                             << (base ? base->getNumParents() : 0u);
+        }
         sDebugWalkFrame = sDebugFrame;
         mPortalLastDoor = Ptr();
         updateDoorPortal(0.f);

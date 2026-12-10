@@ -131,6 +131,7 @@ namespace MWWorld
         Ptr mPortalHiddenDoor;
         unsigned int mPortalHiddenDoorMask = 0;
         // Inside, the door is worked from here (the street door's cell isn't active): opening or shutting.
+        int mPortalWalkFrames = 0;
         DoorState mPortalMasterTurn = DoorState::Idle;
         bool mSeamlessCellChange = false;
         struct PendingPortalWalk
