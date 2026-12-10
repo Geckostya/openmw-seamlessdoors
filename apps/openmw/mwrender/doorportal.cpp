@@ -76,11 +76,6 @@ namespace MWRender
         // particles) is hidden behind the doorway as behind a pane of glass, not drawn over the far space.
         constexpr int RenderBin_PortalCap = 8;
 
-        // Buildings keep a dark backdrop right behind their doors, often a hair behind the leaf. The player's space
-        // ends this far in front of the doorway's plane, and the far space starts as far past it, so that neither
-        // backdrop is left standing in the doorway.
-        constexpr float sPlaneMargin = 1.5f;
-
 // The dark in the thickness of a wall, where neither space has anything to show.
 #define WALL_COLOUR "0.022, 0.018, 0.014"
 
@@ -368,6 +363,146 @@ namespace MWRender
             return walls;
         }
 
+        /// Where the surfaces of a doorway's passage (its sides, top and floor) are, by depth into the door's own
+        /// space from @a center (on the doorway's plane, at the floor in the middle): rays from the passage's axis
+        /// sideways, up and down. For each depth the distances at which they hit, or -1.
+        struct PassageProfile
+        {
+            struct Row
+            {
+                float mDepth;
+                float mLeft, mRight, mUp, mDown;
+            };
+            std::vector<Row> mRows;
+        };
+
+        PassageProfile measurePassage(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door,
+            const osg::Vec3f& center, const osg::Vec3f& into, float halfWidth, float height)
+        {
+            PassageProfile profile;
+            osg::ref_ptr<osg::Group> walls = collectWalls(sceneManager, door, center, 4.f * halfWidth + 256.f);
+            if (walls->getNumChildren() == 0)
+                return profile;
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ into;
+            const osg::Vec3f up(0, 0, 1);
+            auto cast = [&](const osg::Vec3f& from, const osg::Vec3f& direction, float reach) -> float {
+                osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector
+                    = new osgUtil::LineSegmentIntersector(from, from + direction * reach);
+                intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_NEAREST);
+                osgUtil::IntersectionVisitor visitor(intersector);
+                walls->accept(visitor);
+                if (!intersector->containsIntersections())
+                    return -1.f;
+                return static_cast<float>((intersector->getFirstIntersection().getWorldIntersectPoint() - from).length());
+            };
+            for (float depth = -8.f; depth <= 64.f; depth += 2.f)
+            {
+                const osg::Vec3f axis = center + into * depth + up * (0.5f * height);
+                profile.mRows.push_back({ depth, cast(axis, lateral, halfWidth + 32.f),
+                    cast(axis, -lateral, halfWidth + 32.f), cast(axis, up, 0.5f * height + 32.f),
+                    cast(axis, -up, 0.5f * height + 32.f) });
+            }
+            return profile;
+        }
+
+        /// What stands in a doorway at about its plane: buildings keep a backdrop right behind their doors (dark, or a
+        /// piece of wall), a hair to either side of where the leaf's back is reckoned to be. Rays through the
+        /// doorway (@a halfWidth wide, @a height high, from @a center on the plane at the floor) from 8 before the
+        /// plane to 8 past it along @a along. Where each first hits something, from the plane along @a along.
+        std::vector<float> findBackdrop(osg::Group& walls, const osg::Vec3f& center, const osg::Vec3f& along,
+            float halfWidth, float height)
+        {
+            std::vector<float> hits;
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ along;
+            const std::pair<float, float> spots[] = { { 0.f, 0.5f }, { -0.4f, 0.3f }, { 0.4f, 0.3f }, { -0.4f, 0.7f },
+                { 0.4f, 0.7f } };
+            for (const auto& [across, up] : spots)
+            {
+                const osg::Vec3f from
+                    = center + lateral * (across * halfWidth) + osg::Vec3f(0, 0, up * height) - along * 8.f;
+                osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector
+                    = new osgUtil::LineSegmentIntersector(from, from + along * 16.f);
+                intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_NEAREST);
+                osgUtil::IntersectionVisitor visitor(intersector);
+                walls.accept(visitor);
+                if (intersector->containsIntersections())
+                    hits.push_back(static_cast<float>(
+                                       (intersector->getFirstIntersection().getWorldIntersectPoint() - from).length())
+                        - 8.f);
+            }
+            return hits;
+        }
+
+        /// How what a ray from @a from to @a to first hits of @a walls is drawn: the state sets on the way down to
+        /// it, outermost first (its texture, material and shader among them). Empty if nothing is hit, or it has no
+        /// texture.
+        std::vector<osg::ref_ptr<osg::StateSet>> findWallLook(
+            osg::Group& walls, const osg::Vec3f& from, const osg::Vec3f& to)
+        {
+            std::vector<osg::ref_ptr<osg::StateSet>> look;
+            osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector = new osgUtil::LineSegmentIntersector(from, to);
+            intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_NEAREST);
+            osgUtil::IntersectionVisitor visitor(intersector);
+            walls.accept(visitor);
+            if (!intersector->containsIntersections())
+                return look;
+            const osgUtil::LineSegmentIntersector::Intersection& hit = intersector->getFirstIntersection();
+            bool textured = false;
+            const auto add = [&](osg::StateSet* stateSet) {
+                if (stateSet == nullptr)
+                    return;
+                look.push_back(stateSet);
+                if (stateSet->getTextureAttribute(0, osg::StateAttribute::TEXTURE) != nullptr)
+                    textured = true;
+            };
+            for (osg::Node* node : hit.nodePath)
+                if (node != hit.drawable.get())
+                    add(node->getStateSet());
+            if (hit.drawable != nullptr)
+                add(hit.drawable->getStateSet());
+            if (!textured)
+                look.clear();
+            return look;
+        }
+
+        /// The end of a wall around a doorway: a face standing in the doorway's plane, facing against @a inward,
+        /// textured at the scale walls are, to be drawn with a wall's own state.
+        osg::ref_ptr<osg::Geometry> makeWallFace(
+            const osg::Vec3f& center, const osg::Vec3f& inward, float plane, float halfWidth, float bottom, float top)
+        {
+            constexpr float textureSize = 128.f;
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ inward;
+            const osg::Vec3f base = center + inward * plane;
+            osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
+            osg::ref_ptr<osg::Vec4Array> colours = new osg::Vec4Array;
+            osg::ref_ptr<osg::Vec4Array> tangents = new osg::Vec4Array;
+            const std::pair<float, float> corners[] = { { -halfWidth, bottom }, { halfWidth, bottom },
+                { halfWidth, top }, { -halfWidth, top } };
+            for (const auto& [across, up] : corners)
+            {
+                const osg::Vec3f vertex = base + lateral * across + osg::Vec3f(0, 0, up);
+                vertices->push_back(vertex);
+                normals->push_back(-inward);
+                uvs->push_back(osg::Vec2f((vertex * lateral) / textureSize, vertex.z() / textureSize));
+                colours->push_back(osg::Vec4f(1.f, 1.f, 1.f, 1.f));
+                tangents->push_back(osg::Vec4f(lateral, 1.f));
+            }
+            osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+            geometry->setVertexArray(vertices);
+            geometry->setNormalArray(normals, osg::Array::BIND_PER_VERTEX);
+            geometry->setColorArray(colours, osg::Array::BIND_PER_VERTEX);
+            // Every texture stage a wall's shader may read, and the tangents a normal map needs.
+            for (unsigned int unit = 0; unit < 7; ++unit)
+                geometry->setTexCoordArray(unit, uvs, osg::Array::BIND_PER_VERTEX);
+            geometry->setTexCoordArray(7, tangents, osg::Array::BIND_PER_VERTEX);
+            static const GLushort indices[] = { 0, 1, 2, 0, 2, 3 };
+            geometry->addPrimitiveSet(new osg::DrawElementsUShort(GL_TRIANGLES, 6, indices));
+            geometry->setCullingActive(false);
+            return geometry;
+        }
+
         /// @a front: a horizontal direction from the door into the room the door belongs to.
         Doorway findDoorway(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door,
             const osg::Vec3f& anchor, osg::Vec3f front)
@@ -604,6 +739,18 @@ namespace MWRender
             return stateSet;
         }
 
+        /// Draws the wall's end where the stencil says wall, over anything.
+        osg::ref_ptr<osg::StateSet> makeWallFaceStateSet()
+        {
+            osg::ref_ptr<osg::StateSet> stateSet = new osg::StateSet;
+            stateSet->setRenderBinDetails(RenderBin_PortalFarSpace, "RenderBin");
+            stateSet->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::ALWAYS, 0.0, 1.0, true), sForced);
+            stateSet->setAttributeAndModes(makeStencilTest(osg::Stencil::EQUAL, sStencilWall), sForced);
+            stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            stateSet->setMode(GL_DEPTH_CLAMP, sForced);
+            return stateSet;
+        }
+
         /// The far space's back faces, dark, where they are nearer than its front faces: the eye is then looking
         /// along the back of a wall (through the gap between this doorway and where the far building's walls begin),
         /// or from under a floor. A wall culled from behind would show the sky or the street past it; a wall has
@@ -738,7 +885,7 @@ namespace MWRender
                 Log(Debug::Info) << "DoorPortal debug: eye " << cv->getEyeLocal() << ", side " << side;
             // OPENMW_DOOR_PORTAL_NOPAST: no doorway for an eye past its plane (debug).
             static const bool noPast = std::getenv("OPENMW_DOOR_PORTAL_NOPAST") != nullptr;
-            const bool past = side > -sPlaneMargin - 0.05f;
+            const bool past = side > -0.05f;
             if (past)
             {
                 const float across = offset * (osg::Vec3f(0, 0, 1) ^ mInward);
@@ -1394,6 +1541,21 @@ namespace MWRender
                 mDoorwayCenter += mInwardNormal * nearBack;
                 mDoorwayOuterFace -= nearBack;
                 mDoorwayInnerFace -= nearBack;
+                if (std::getenv("OPENMW_DOOR_PORTAL_PROFILE") != nullptr)
+                {
+                    const float height = doorBounds.zMax() - doorBounds.zMin();
+                    const osg::Matrix nearToFar = osg::Matrix::inverse(mFarToNear);
+                    const auto log = [&](const char* name, const PassageProfile& profile) {
+                        for (const PassageProfile::Row& row : profile.mRows)
+                            Log(Debug::Info) << "DoorPortal profile " << name << " " << row.mDepth << ": left "
+                                             << row.mLeft << " right " << row.mRight << " up " << row.mUp << " down "
+                                             << row.mDown;
+                    };
+                    Log(Debug::Info) << "DoorPortal profile: half width " << mDoorwayHalfWidth << ", height " << height;
+                    log("near", measurePassage(sceneManager, door, mDoorwayCenter, -mInwardNormal, mDoorwayHalfWidth, height));
+                    log("far", measurePassage(sceneManager, farDoor, mDoorwayCenter * nearToFar,
+                                   osg::Matrix::transform3x3(mInwardNormal, nearToFar), mDoorwayHalfWidth, height));
+                }
                 Log(Debug::Info) << "DoorPortal: doorway plane " << nearBack << " from the door's middle, far space moved "
                                  << nearBack - farBack << " (door faces " << mDoorwayOuterFace << ", "
                                  << mDoorwayInnerFace << ")";
@@ -1404,10 +1566,35 @@ namespace MWRender
         root->setName("Door Portal");
         root->setNodeMask(0u);
 
+        // The player's space ends and the far space begins at the doorway's plane, with nothing in between: the two
+        // floors and the sides of the two doorways run on into each other. Only what each building keeps standing
+        // in its doorway behind the door (a dark backdrop, a piece of wall) must not show. It stands a hair to
+        // either side of the plane: found by rays through the doorway, and the two ends are set just clear of it.
+        const osg::Matrix nearToFarSpace = osg::Matrix::inverse(mFarToNear);
+        osg::ref_ptr<osg::Group> nearWalls
+            = collectWalls(sceneManager, door, mDoorwayCenter, 4.f * mDoorwayHalfWidth + 256.f);
+        float maskAt = 0.f; // where the player's space ends, along the inward normal from the plane (not past it)
+        float clipAt = 0.f; // where the far space begins (not before it)
+        {
+            const float height = (doorBounds.zMax() - doorBounds.zMin()) * door.getCellRef().getScale();
+            for (const float hit : findBackdrop(*nearWalls, mDoorwayCenter, mInwardNormal, mDoorwayHalfWidth, height))
+                if (hit > -3.f && hit < 0.25f)
+                    maskAt = std::min(maskAt, hit - 0.25f);
+            osg::ref_ptr<osg::Group> farWalls = collectWalls(
+                sceneManager, farDoor, mDoorwayCenter * nearToFarSpace, 4.f * mDoorwayHalfWidth + 256.f);
+            const osg::Vec3f outward = osg::Matrix::transform3x3(-mInwardNormal, nearToFarSpace);
+            for (const float hit :
+                findBackdrop(*farWalls, mDoorwayCenter * nearToFarSpace, outward, mDoorwayHalfWidth, height))
+                if (hit > -3.f && hit < 0.25f)
+                    clipAt = std::max(clipAt, 0.25f - hit);
+            Log(Debug::Info) << "DoorPortal: the player's space ends " << maskAt << " from the doorway's plane, the far"
+                             << " space begins " << clipAt << " from it";
+        }
+
         // The door's shape in the doorway's plane: its own mesh as it stands shut, squashed flat. Its bounding box
         // is the fallback.
         osg::ref_ptr<osg::MatrixTransform> doorShape = new osg::MatrixTransform(
-            doorMatrix * makeFlattenMatrix(mDoorwayCenter - mInwardNormal * sPlaneMargin, mInwardNormal));
+            doorMatrix * makeFlattenMatrix(mDoorwayCenter + mInwardNormal * maskAt, mInwardNormal));
         doorShape->setCullingActive(false);
         try
         {
@@ -1436,7 +1623,7 @@ namespace MWRender
             : 32.f;
         const float nearDepth = std::max(0.f, mDoorwayInnerFace) + behind;
         osg::ref_ptr<osg::Geometry> frame = makeDoorwayRect(
-            mDoorwayCenter, mInwardNormal, -sPlaneMargin, mDoorwayHalfWidth + frameMargin, -8.f, doorTop + frameMargin);
+            mDoorwayCenter, mInwardNormal, maskAt, mDoorwayHalfWidth + frameMargin, -8.f, doorTop + frameMargin);
         osg::ref_ptr<osg::Geometry> behindFrame
             = makeDoorwayRect(mDoorwayCenter, mInwardNormal, nearDepth, 8192.f, -8192.f, 8192.f);
         osg::ref_ptr<osg::Geometry> screen = makeScreenQuad(false);
@@ -1471,7 +1658,7 @@ namespace MWRender
                     && height > 0.6f * std::min(top - bottom, doorTop))
                 {
                     osg::ref_ptr<osg::MatrixTransform> farShape = new osg::MatrixTransform(
-                        farDoorMatrix * makeFlattenMatrix(mDoorwayCenter - mInwardNormal * sPlaneMargin, mInwardNormal));
+                        farDoorMatrix * makeFlattenMatrix(mDoorwayCenter + mInwardNormal * maskAt, mInwardNormal));
                     farShape->setCullingActive(false);
                     sceneManager.getInstance(farDoor.getClass().getCorrectedModel(farDoor), farShape);
                     opening = farShape;
@@ -1487,7 +1674,7 @@ namespace MWRender
             }
         }
         if (opening == nullptr)
-            opening = makeDoorwayRect(mDoorwayCenter, mInwardNormal, -sPlaneMargin, 8192.f, -8192.f, 8192.f);
+            opening = makeDoorwayRect(mDoorwayCenter, mInwardNormal, maskAt, 8192.f, -8192.f, 8192.f);
 
         const auto addPass = [](osg::Group* parent, const char* name, osg::StateSet* stateSet, osg::Node* shape) {
             osg::ref_ptr<osg::Group> pass = new osg::Group;
@@ -1533,12 +1720,48 @@ namespace MWRender
         osg::ref_ptr<osg::Switch> pastSwitch = new osg::Switch;
         pastSwitch->addChild(past, false);
         root->addChild(pastSwitch);
-        root->addCullCallback(new PortalModeCallback(mDoorwayCenter, mInwardNormal, mDoorwayHalfWidth + frameMargin,
+        root->addCullCallback(new PortalModeCallback(mDoorwayCenter + mInwardNormal * maskAt, mInwardNormal, mDoorwayHalfWidth + frameMargin,
             -32.f, doorTop + frameMargin, frontSwitch, pastSwitch, frameSwitch));
 
         addPass(root, "Door Portal Background", makeBackgroundStateSet(sStencilFar), screen)
             ->addCullCallback(mLookCallback);
         addPass(root, "Door Portal Wall", makeBackgroundStateSet(sStencilWall), makeScreenQuad(true));
+        // Where this side's doorway is larger than the far one, what is seen there is the end of this side's own
+        // wall. No model has that face: it is made here, in the doorway's plane, with the texture of the wall beside
+        // the door, lit as this space is (OPENMW_DOOR_PORTAL_NOWALLFACE: left dark).
+        if (std::getenv("OPENMW_DOOR_PORTAL_NOWALLFACE") == nullptr)
+        {
+            std::vector<osg::ref_ptr<osg::StateSet>> look;
+            const osg::Vec3f mid = mDoorwayCenter + osg::Vec3f(0, 0, 0.5f * doorTop) - mInwardNormal * 48.f;
+            const osg::Vec3f wallLateral = osg::Vec3f(0, 0, 1) ^ mInwardNormal;
+            for (const osg::Vec3f& offset : { wallLateral * (mDoorwayHalfWidth + 24.f),
+                     -wallLateral * (mDoorwayHalfWidth + 24.f), osg::Vec3f(0, 0, 0.5f * doorTop + 24.f),
+                     wallLateral * (mDoorwayHalfWidth + 56.f), -wallLateral * (mDoorwayHalfWidth + 56.f) })
+            {
+                look = findWallLook(*nearWalls, mid + offset, mid + offset + mInwardNormal * 112.f);
+                if (!look.empty())
+                    break;
+            }
+            if (!look.empty())
+            {
+                // Drawn as that wall is: under copies of its state sets.
+                osg::ref_ptr<osg::Node> face = makeWallFace(mDoorwayCenter, mInwardNormal, maskAt,
+                    mDoorwayHalfWidth + frameMargin, -8.f, doorTop + frameMargin);
+                for (auto it = look.rbegin(); it != look.rend(); ++it)
+                {
+                    osg::ref_ptr<osg::Group> holder = new osg::Group;
+                    holder->setStateSet(*it);
+                    holder->addChild(face);
+                    face = holder;
+                }
+                addPass(root, "Door Portal Wall Face", makeWallFaceStateSet(), face)
+                    ->addCullCallback(new SceneUtil::LightListCallback);
+                Log(Debug::Info) << "DoorPortal: wall face drawn like the wall beside the door (" << look.size()
+                                 << " state sets)";
+            }
+            else
+                Log(Debug::Info) << "DoorPortal: no wall beside the door to take a texture from";
+        }
         // Where the player's space is seen back through the door's shape it stays as drawn, depth too: all the far
         // space has that way is on the wrong side of the doorway's plane, and clipped.
 
@@ -1708,7 +1931,7 @@ namespace MWRender
         const osg::Matrix nearToFar = osg::Matrix::inverse(mFarToNear);
         const osg::Plane clipPlane(
             osg::Matrix::transform3x3(mInwardNormal, nearToFar),
-            (mDoorwayCenter + mInwardNormal * sPlaneMargin) * nearToFar);
+            (mDoorwayCenter + mInwardNormal * clipAt) * nearToFar);
         // Not plane 0, which the water's reflection uses.
         osg::ref_ptr<osg::ClipNode> clip = new osg::ClipNode;
         clip->addClipPlane(new osg::ClipPlane(1, clipPlane));

@@ -38,6 +38,7 @@
 #include <components/vfs/pathutil.hpp>
 
 #include "../mwbase/environment.hpp"
+#include "../mwbase/inputmanager.hpp"
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwbase/soundmanager.hpp"
@@ -463,6 +464,8 @@ namespace MWWorld
         if (!debug)
             return;
         const int frame = ++sDebugFrame;
+        // A run with no input is idle: without this, a slow one ends up in the vanity camera, circling the player.
+        MWBase::Environment::get().getInputManager()->resetIdleTime();
         // OPENMW_DOOR_PORTAL_HOUR="22" and OPENMW_DOOR_PORTAL_WEATHER="4" (0 clear .. 9 blizzard) set the time of day
         // and the current region's weather, both without a transition.
         if (frame == 60)
