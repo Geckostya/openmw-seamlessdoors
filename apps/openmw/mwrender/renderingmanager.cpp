@@ -553,7 +553,7 @@ namespace MWRender
         mSky->setMoonColour(red);
     }
 
-    void RenderingManager::configureAmbient(const MWWorld::Cell& cell)
+    osg::Vec4f getCellAmbientColour(const MWWorld::Cell& cell)
     {
         bool isInterior = !cell.isExterior() && !cell.isQuasiExterior();
         bool needsAdjusting = false;
@@ -582,6 +582,12 @@ namespace MWRender
             }
         }
 
+        return ambient;
+    }
+
+    void RenderingManager::configureAmbient(const MWWorld::Cell& cell)
+    {
+        const osg::Vec4f ambient = getCellAmbientColour(cell);
         setAmbientColour(ambient);
 
         osg::Vec4f diffuse = SceneUtil::colourFromRGB(cell.getMood().mDirectionalColor);

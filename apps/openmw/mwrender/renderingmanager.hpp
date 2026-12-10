@@ -114,6 +114,9 @@ namespace MWRender
     class RaceSelectionPreview;
     class LocalMap;
 
+    /// The ambient colour a cell is lit with, including the minimum interior brightness adjustment.
+    osg::Vec4f getCellAmbientColour(const MWWorld::Cell& cell);
+
     class RenderingManager : public MWRender::RenderingInterface
     {
     public:

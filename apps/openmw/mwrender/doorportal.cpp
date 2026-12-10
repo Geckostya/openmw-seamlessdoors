@@ -12,6 +12,8 @@
 #include <osg/io_utils>
 #include <osg/MatrixTransform>
 #include <osg/Stencil>
+#include <osgUtil/CullVisitor>
+#include <osgUtil/RenderStage>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loaddoor.hpp>
@@ -23,12 +25,16 @@
 #include <components/sceneutil/lightcommon.hpp>
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/lightutil.hpp>
+#include <components/sceneutil/nodecallback.hpp>
+#include <components/sceneutil/util.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
+#include "../mwworld/cell.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/livecellref.hpp"
 
+#include "renderingmanager.hpp"
 #include "vismask.hpp"
 
 namespace MWRender
@@ -134,6 +140,44 @@ namespace MWRender
             stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
             return stateSet;
         }
+
+        /// Lights the interior seen through the portal like the interior itself is lit once the player is inside:
+        /// the cell's ambient and directional colours instead of the exterior sun.
+        class InteriorSunCallback : public SceneUtil::NodeCallback<InteriorSunCallback, osg::Node*, osgUtil::CullVisitor*>
+        {
+        public:
+            InteriorSunCallback(const MWWorld::Cell& cell, const osg::Matrix& interiorToExterior)
+            {
+                const osg::Vec4f ambient = getCellAmbientColour(cell);
+                const osg::Vec4f diffuse = SceneUtil::colourFromRGB(cell.getMood().mDirectionalColor);
+                // The same (nonsensical) direction the engine uses inside, turned with the room.
+                const osg::Vec4f interiorSunPos(
+                    -1.f, osg::DegreesToRadians(45.f), osg::DegreesToRadians(45.f), 0.f);
+                mSunPosition = interiorSunPos * interiorToExterior;
+                for (auto& stateSet : mStateSets)
+                {
+                    stateSet = new osg::StateSet;
+                    stateSet->addUniform(new osg::Uniform("sun.position", mSunPosition));
+                    stateSet->addUniform(new osg::Uniform("sun.diffuse", diffuse));
+                    stateSet->addUniform(new osg::Uniform("sun.ambient", ambient));
+                    stateSet->addUniform(new osg::Uniform("sun.specular", diffuse));
+                }
+            }
+
+            void operator()(osg::Node* node, osgUtil::CullVisitor* cv)
+            {
+                osg::StateSet* stateSet = mStateSets[cv->getTraversalNumber() % 2].get();
+                const osg::RefMatrix* viewMatrix = cv->getCurrentRenderStage()->getInitialViewMatrix();
+                stateSet->getUniform("sun.position")->set(mSunPosition * (*viewMatrix));
+                cv->pushStateSet(stateSet);
+                traverse(node, cv);
+                cv->popStateSet();
+            }
+
+        private:
+            osg::Vec4f mSunPosition;
+            osg::ref_ptr<osg::StateSet> mStateSets[2];
+        };
 
         osg::ref_ptr<osg::StateSet> makeInteriorStateSet()
         {
@@ -291,6 +335,7 @@ namespace MWRender
         osg::ref_ptr<osg::MatrixTransform> room = new osg::MatrixTransform(mInteriorToExterior);
         room->setName("Door Portal Interior");
         room->setStateSet(makeInteriorStateSet());
+        room->addCullCallback(new InteriorSunCallback(*interior.getCell(), mInteriorToExterior));
         root->addChild(room);
 
         int objectCount = 0;
