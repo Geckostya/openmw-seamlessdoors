@@ -101,6 +101,7 @@ namespace MWRender
     class Pathgrid;
     class Camera;
     class Water;
+    class DoorPortal;
     class TerrainStorage;
     class LandManager;
     class NavMesh;
@@ -161,6 +162,11 @@ namespace MWRender
 
         void addCell(const MWWorld::CellStore* store);
         void removeCell(const MWWorld::CellStore* store);
+
+        /// Show @a interior through the opening of the load door @a door (prototype, see DoorPortal).
+        /// An empty door or a null interior hides the portal.
+        void setDoorPortal(const MWWorld::Ptr& door, MWWorld::CellStore* interior);
+        const DoorPortal& getDoorPortal() const { return *mDoorPortal; }
 
         void enableTerrain(bool enable, ESM::RefId worldspace);
 
@@ -341,6 +347,7 @@ namespace MWRender
         std::unique_ptr<RecastMesh> mRecastMesh;
         std::unique_ptr<Pathgrid> mPathgrid;
         std::unique_ptr<Objects> mObjects;
+        std::unique_ptr<DoorPortal> mDoorPortal;
         std::unique_ptr<Water> mWater;
         std::unordered_map<ESM::RefId, WorldspaceChunkMgr> mWorldspaceChunks;
         Terrain::World* mTerrain;

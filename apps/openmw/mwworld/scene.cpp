@@ -2,7 +2,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <string_view>
 
 #include <BulletCollision/CollisionDispatch/btCollisionObject.h>
 
@@ -35,6 +38,7 @@
 #include "../mwbase/world.hpp"
 
 #include "../mwrender/camera.hpp"
+#include "../mwrender/doorportal.hpp"
 #include "../mwrender/landmanager.hpp"
 #include "../mwrender/postprocessor.hpp"
 #include "../mwrender/renderingmanager.hpp"
@@ -363,6 +367,83 @@ namespace MWWorld
 
         mPreloader->updateCache(mRendering.getReferenceTime());
         preloadCells(duration);
+        updateDoorPortal();
+    }
+
+    void Scene::updateDoorPortal()
+    {
+        // OPENMW_DOOR_PORTAL=0 turns the prototype off, e.g. to compare screenshots.
+        static const bool enabled = [] {
+            const char* value = std::getenv("OPENMW_DOOR_PORTAL");
+            return value == nullptr || std::string_view(value) != "0";
+        }();
+        constexpr float maxDistance = 2048.f;
+
+        static const bool debug = std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr;
+        if (debug)
+        {
+            static int frame = 0;
+            // OPENMW_DOOR_PORTAL_TELEPORT="x y z yaw" puts the player there once the scene has settled.
+            if (++frame == 180)
+            {
+                if (const char* target = std::getenv("OPENMW_DOOR_PORTAL_TELEPORT"))
+                {
+                    float x = 0, y = 0, z = 0, yaw = 0;
+                    if (std::sscanf(target, "%f %f %f %f", &x, &y, &z, &yaw) == 4)
+                    {
+                        const Ptr player = mWorld.getPlayerPtr();
+                        mWorld.rotateObject(player, osg::Vec3f(0, 0, osg::DegreesToRadians(yaw)));
+                        mWorld.moveObject(player, osg::Vec3f(x, y, z));
+                    }
+                }
+            }
+            if (frame % 120 == 0)
+            {
+                const ESM::Position& pos = mWorld.getPlayerPtr().getRefData().getPosition();
+                Log(Debug::Info) << "DoorPortal debug: player at " << pos.pos[0] << " " << pos.pos[1] << " "
+                                 << pos.pos[2] << " yaw " << osg::RadiansToDegrees(pos.rot[2]);
+            }
+        }
+
+        if (!enabled || mCurrentCell == nullptr || !mCurrentCell->isExterior())
+        {
+            mRendering.setDoorPortal(Ptr(), nullptr);
+            return;
+        }
+
+        const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
+        Ptr closestDoor;
+        float closestDistance = maxDistance * maxDistance;
+        for (CellStore* cellStore : mActiveCells)
+        {
+            cellStore->forEachType<ESM::Door>([&](const Ptr& door) {
+                if (!door.getCellRef().getTeleport() || door.getRefData().getBaseNode() == nullptr)
+                    return true;
+                const float distance = (door.getRefData().getPosition().asVec3() - playerPos).length2();
+                if (distance < closestDistance)
+                {
+                    closestDistance = distance;
+                    closestDoor = door;
+                }
+                return true;
+            });
+        }
+
+        CellStore* interior = nullptr;
+        if (!closestDoor.isEmpty())
+        {
+            if (closestDoor == mRendering.getDoorPortal().getDoor())
+                interior = const_cast<CellStore*>(mRendering.getDoorPortal().getInterior());
+            else
+            {
+                interior = mWorld.getWorldModel().findCell(closestDoor.getCellRef().getDestCell());
+                if (interior != nullptr && interior->isExterior())
+                    interior = nullptr;
+            }
+        }
+        if (interior == nullptr)
+            closestDoor = Ptr();
+        mRendering.setDoorPortal(closestDoor, interior);
     }
 
     void Scene::unloadCell(CellStore* cell, const DetourNavigator::UpdateGuard* navigatorUpdateGuard)

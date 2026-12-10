@@ -129,6 +129,8 @@ namespace MWWorld
 
         void preloadCells(float dt);
         void preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
+        /// Prototype: show the interior behind the closest load door through its opening.
+        void updateDoorPortal();
         void preloadExteriorGrid(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
         void preloadFastTravelDestinations(
             const osg::Vec3f& playerPos, std::vector<PositionCellGrid>& exteriorPositions);

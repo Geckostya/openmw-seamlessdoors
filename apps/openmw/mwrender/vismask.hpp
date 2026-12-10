@@ -59,6 +59,9 @@ namespace MWRender
 
         // Stand-in billboards for distant objects, drawn like statics but kept out of the shadow pass
         Mask_Billboard = (1 << 21),
+
+        // Interior seen through a door (DoorPortal). Only the main camera has it in its cull mask.
+        Mask_DoorPortal = (1 << 22),
     };
 
     // Defines masks to remove when using ToggleWorld command

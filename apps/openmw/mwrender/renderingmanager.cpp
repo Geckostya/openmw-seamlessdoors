@@ -91,6 +91,7 @@
 #include "terrainstorage.hpp"
 #include "util.hpp"
 #include "vismask.hpp"
+#include "doorportal.hpp"
 #include "water.hpp"
 
 namespace
@@ -298,6 +299,7 @@ namespace MWRender
         mPathgrid = std::make_unique<Pathgrid>(mRootNode);
 
         mObjects = std::make_unique<Objects>(mResourceSystem, sceneRoot, unrefQueue);
+        mDoorPortal = std::make_unique<DoorPortal>(sceneRoot, mResourceSystem);
 
         if (getenv("OPENMW_DONT_PRECOMPILE") == nullptr)
         {
@@ -638,8 +640,15 @@ namespace MWRender
             mTerrain->loadCell(store->getCell()->getGridX(), store->getCell()->getGridY());
         }
     }
+    void RenderingManager::setDoorPortal(const MWWorld::Ptr& door, MWWorld::CellStore* interior)
+    {
+        mDoorPortal->set(door, interior);
+    }
+
     void RenderingManager::removeCell(const MWWorld::CellStore* store)
     {
+        // Before mObjects: the portal shares the door's scene node.
+        mDoorPortal->onCellUnloaded(store);
         mPathgrid->removeCell(store);
         mActorsPaths->removeCell(store);
         mObjects->removeCell(store);
