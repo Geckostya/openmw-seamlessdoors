@@ -20,11 +20,14 @@
 #include <osg/Stencil>
 #include <osg/TriangleFunctor>
 #include <osgUtil/CullVisitor>
+#include <osgUtil/IntersectionVisitor>
+#include <osgUtil/LineSegmentIntersector>
 #include <osgUtil/RenderStage>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loaddoor.hpp>
 #include <components/esm3/loadligh.hpp>
+#include <components/esm3/loadstat.hpp>
 #include <components/misc/convert.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
@@ -273,6 +276,127 @@ namespace MWRender
             const osg::Vec3f local = bounds.valid() ? osg::Vec3f(bounds.center().x(), bounds.center().y(), bounds.zMin())
                                                     : osg::Vec3f();
             return local * makeObjectMatrix(door.getCellRef().getPosition(), door.getCellRef().getScale());
+        }
+
+        /// Where the doorway around a door really is: the middle of the gap in the walls along the door's width, and
+        /// the floor in front of it. Doors are often set a little off their doorway, and the two doors of one doorway
+        /// differ in how far off, so lining up the doors alone can leave the far room's walls beside the doorway.
+        struct Doorway
+        {
+            float mSideShift = 0.f; ///< along mWidthAxis, from the door's anchor to the middle of the gap
+            float mFloor = 0.f; ///< height of the floor in front of the door (the anchor's if none is found)
+            osg::Vec3f mWidthAxis;
+            osg::Vec3f mNormal; ///< horizontal, from the door into its own room
+            bool mFoundSides = false;
+            bool mFoundFloor = false;
+        };
+
+        float median(std::vector<float> values)
+        {
+            std::sort(values.begin(), values.end());
+            return values[values.size() / 2];
+        }
+
+        /// @a front: a horizontal direction from the door into the room the door belongs to.
+        Doorway findDoorway(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door,
+            const osg::Vec3f& anchor, osg::Vec3f front)
+        {
+            Doorway result;
+            result.mFloor = anchor.z();
+            const osg::BoundingBox bounds = getDoorBounds(sceneManager, door);
+            if (!bounds.valid())
+                return result;
+            const osg::Matrix doorMatrix
+                = makeObjectMatrix(door.getCellRef().getPosition(), door.getCellRef().getScale());
+            const bool alongX = bounds.xMax() - bounds.xMin() >= bounds.yMax() - bounds.yMin();
+            osg::Vec3f widthAxis = osg::Matrix::transform3x3(osg::Vec3f(alongX ? 1 : 0, alongX ? 0 : 1, 0), doorMatrix);
+            widthAxis.z() = 0.f;
+            widthAxis.normalize();
+            result.mWidthAxis = widthAxis;
+            osg::Vec3f normal(-widthAxis.y(), widthAxis.x(), 0.f);
+            front.z() = 0.f;
+            if (normal * front < 0.f)
+                normal = -normal;
+            result.mNormal = normal;
+            const float scale = door.getCellRef().getScale();
+            const float width = (alongX ? bounds.xMax() - bounds.xMin() : bounds.yMax() - bounds.yMin()) * scale;
+            const float height = (bounds.zMax() - bounds.zMin()) * scale;
+
+            // The statics around the door: the walls the doorway is cut into.
+            osg::ref_ptr<osg::Group> walls = new osg::Group;
+            const float reach = 2.f * width + 256.f;
+            door.getCell()->forEachConst([&](const MWWorld::ConstPtr& ptr) {
+                if (ptr.getType() != ESM::Static::sRecordId || !ptr.getRefData().isEnabled())
+                    return true;
+                osg::Vec3f offset = ptr.getRefData().getPosition().asVec3() - anchor;
+                offset.z() = 0.f;
+                // Big shells have their origin far from the doorway: keep anything whose model is in reach.
+                try
+                {
+                    osg::ref_ptr<const osg::Node> model
+                        = sceneManager.getTemplate(ptr.getClass().getCorrectedModel(ptr));
+                    const float radius = model->getBound().radius() * ptr.getCellRef().getScale();
+                    if (offset.length() > reach + radius)
+                        return true;
+                    osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(
+                        makeObjectMatrix(ptr.getRefData().getPosition(), ptr.getCellRef().getScale()));
+                    transform->addChild(const_cast<osg::Node*>(model.get()));
+                    walls->addChild(transform);
+                }
+                catch (const std::exception&)
+                {
+                }
+                return true;
+            });
+            if (walls->getNumChildren() == 0)
+                return result;
+
+            auto cast = [&](const osg::Vec3f& from, const osg::Vec3f& to) -> std::optional<float> {
+                osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector
+                    = new osgUtil::LineSegmentIntersector(from, to);
+                intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_NEAREST);
+                osgUtil::IntersectionVisitor visitor(intersector);
+                walls->accept(visitor);
+                if (!intersector->containsIntersections())
+                    return std::nullopt;
+                return (intersector->getFirstIntersection().getWorldIntersectPoint() - from).length();
+            };
+
+            // The sides: rays from the door's middle sideways, at a few heights and depths through the wall.
+            std::vector<float> shifts;
+            const float maxSide = 1.5f * width;
+            for (const float up : { 0.3f, 0.5f, 0.7f })
+                for (const float depth : { -12.f, -6.f, 0.f, 6.f, 12.f })
+                {
+                    const osg::Vec3f from = anchor + osg::Vec3f(0, 0, up * height) + normal * depth;
+                    const std::optional<float> right = cast(from, from + widthAxis * maxSide);
+                    const std::optional<float> left = cast(from, from - widthAxis * maxSide);
+                    // Both sides found, and a gap at least half as wide as the door: not a ray inside a wall.
+                    if (right && left && *right + *left > 0.5f * width)
+                        shifts.push_back((*right - *left) / 2.f);
+                }
+            if (shifts.size() >= 3)
+            {
+                result.mSideShift = median(shifts);
+                result.mFoundSides = true;
+            }
+
+            // The floor: straight down just in front of the door, on its room's side.
+            std::vector<float> floors;
+            for (const float ahead : { 24.f, 40.f })
+                for (const float side : { -0.25f, 0.f, 0.25f })
+                {
+                    const osg::Vec3f from = anchor + normal * ahead + widthAxis * (result.mSideShift + side * width)
+                        + osg::Vec3f(0, 0, 64.f);
+                    if (const std::optional<float> down = cast(from, from - osg::Vec3f(0, 0, 160.f)))
+                        floors.push_back(from.z() - *down);
+                }
+            if (floors.size() >= 2)
+            {
+                result.mFloor = median(floors);
+                result.mFoundFloor = true;
+            }
+            return result;
         }
 
         /// A closed box around the door leaf, the mask when the door's mesh can't be loaded.
@@ -837,7 +961,58 @@ namespace MWRender
                 }
             }
 
-            mFarToNear = osg::Matrix::translate(-farAnchor) * rotation * osg::Matrix::translate(nearAnchor);
+            // Line up the doorways themselves (the gaps in the walls and the floors in front of them), not just the
+            // doors' leaves (OPENMW_DOOR_PORTAL_ALIGN=0 turns this off).
+            static const bool align = [] {
+                const char* value = std::getenv("OPENMW_DOOR_PORTAL_ALIGN");
+                return value == nullptr || std::string_view(value) != "0";
+            }();
+            osg::Vec3f nearPoint = nearAnchor;
+            osg::Vec3f farPoint = farAnchor;
+            if (align)
+            {
+                // Each door's own room is on the side away from where the other door puts the player.
+                const Doorway nearWay = findDoorway(
+                    sceneManager, door, nearAnchor, farDoor.getCellRef().getDoorDest().asVec3() - nearAnchor);
+                const Doorway farWay = findDoorway(
+                    sceneManager, farDoor, farAnchor, door.getCellRef().getDoorDest().asVec3() - farAnchor);
+
+                // The leaves' own planes say exactly how the far room has to turn: looking into it through this
+                // doorway is looking along the far door's normal. The quarter turns above can't fix a door that
+                // stands at an angle to its doorway's walls, or a far room whose arrival spot is off to a side.
+                if (nearWay.mNormal.length2() > 0.5f && farWay.mNormal.length2() > 0.5f)
+                {
+                    osg::Vec3f turned = osg::Matrix::transform3x3(farWay.mNormal, rotation);
+                    turned.z() = 0.f;
+                    turned.normalize();
+                    const osg::Vec3f wanted = -nearWay.mNormal;
+                    const float angle = std::atan2(turned.x() * wanted.y() - turned.y() * wanted.x(), turned * wanted);
+                    if (std::abs(angle) > osg::DegreesToRadians(1.f))
+                    {
+                        rotation = rotation * osg::Matrix::rotate(angle, osg::Vec3f(0, 0, 1));
+                        Log(Debug::Info) << "DoorPortal: turning the far space by " << osg::RadiansToDegrees(angle)
+                                         << " more degrees to line up the door leaves";
+                    }
+                }
+                if (nearWay.mFoundSides && farWay.mFoundSides)
+                {
+                    nearPoint += nearWay.mWidthAxis * nearWay.mSideShift;
+                    farPoint += farWay.mWidthAxis * farWay.mSideShift;
+                }
+                if (nearWay.mFoundFloor && farWay.mFoundFloor)
+                {
+                    nearPoint.z() = nearWay.mFloor;
+                    farPoint.z() = farWay.mFloor;
+                }
+                Log(Debug::Info) << "DoorPortal: doorway here " << (nearWay.mFoundSides ? "" : "(no sides) ")
+                                 << nearWay.mSideShift << " off the door, floor "
+                                 << (nearWay.mFoundFloor ? "" : "(none) ") << nearWay.mFloor - nearAnchor.z()
+                                 << "; far " << (farWay.mFoundSides ? "" : "(no sides) ") << farWay.mSideShift
+                                 << ", floor " << (farWay.mFoundFloor ? "" : "(none) ")
+                                 << farWay.mFloor - farAnchor.z();
+            }
+
+            mFarToNear = osg::Matrix::translate(-farPoint) * rotation * osg::Matrix::translate(nearPoint);
 
             doorBounds = getDoorBounds(sceneManager, door);
         }
