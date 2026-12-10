@@ -28,9 +28,12 @@
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loaddoor.hpp>
+#include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadligh.hpp>
+#include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadstat.hpp>
 #include <components/misc/convert.hpp>
+#include <components/misc/resourcehelpers.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/depth.hpp>
@@ -42,8 +45,13 @@
 #include "../mwworld/cell.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
+#include "../mwmechanics/creaturestats.hpp"
+
+#include "creatureanimation.hpp"
+#include "npcanimation.hpp"
 #include "../mwworld/livecellref.hpp"
 
+#include "skyutil.hpp"
 #include "vismask.hpp"
 
 namespace MWRender
@@ -927,8 +935,12 @@ namespace MWRender
             mParent->removeChild(mRoot);
             mRoot = nullptr;
         }
+        mActors.clear();
         mLookCallback = nullptr;
         mFarDoorNode = nullptr;
+        if (mSkyRoot && mSky)
+            mSkyRoot->removeChild(mSky);
+        mSkyRoot = nullptr;
         mOpen = false;
         mDoor = MWWorld::Ptr();
         mFarDoor = MWWorld::Ptr();
@@ -941,6 +953,12 @@ namespace MWRender
             mFailedDoor = MWWorld::Ptr();
         if (!mDoor.isEmpty() && mDoor.getCell() == cell)
             clear();
+    }
+
+    void DoorPortal::update(float duration)
+    {
+        for (const std::unique_ptr<Animation>& actor : mActors)
+            actor->runAnimation(duration);
     }
 
     void DoorPortal::showFarDoor(bool show)
@@ -958,6 +976,15 @@ namespace MWRender
         mOpen = open;
         if (mRoot)
             mRoot->setNodeMask(open ? Mask_DoorPortal : 0u);
+    }
+
+    void DoorPortal::setSky(osg::Group* sky)
+    {
+        if (mSkyRoot && mSky)
+            mSkyRoot->removeChild(mSky);
+        mSky = sky;
+        if (mSkyRoot && mSky)
+            mSkyRoot->addChild(mSky);
     }
 
     void DoorPortal::setLook(const DoorPortalLook& look)
@@ -1193,9 +1220,22 @@ namespace MWRender
         farSpace->addCullCallback(mLookCallback);
         root->addChild(farSpace);
 
+        // The sky around the camera, turned like the far space (setSky).
+        mSkyRoot = new CameraRelativeTransform;
+        mSkyRoot->setName("Door Portal Sky");
+        farSpace->addChild(mSkyRoot);
+        if (mSky)
+            mSkyRoot->addChild(mSky);
+
         int objectCount = 0;
         int lightCount = 0;
         int landCount = 0;
+        int actorCount = 0;
+        const auto isNearFarDoor = [&](const MWWorld::ConstPtr& ptr) {
+            osg::Vec3f offset = ptr.getRefData().getPosition().asVec3() - farAnchor;
+            offset.z() = 0.f;
+            return offset.length2() <= sExteriorRadius * sExteriorRadius;
+        };
         for (MWWorld::CellStore* cell : farCells)
         {
             const bool exterior = cell->getCell()->isExterior();
@@ -1215,13 +1255,8 @@ namespace MWRender
                 const MWWorld::Class& cls = ptr.getClass();
                 if (cls.isActor())
                     return true;
-                if (exterior)
-                {
-                    osg::Vec3f offset = ptr.getRefData().getPosition().asVec3() - farAnchor;
-                    offset.z() = 0.f;
-                    if (offset.length2() > sExteriorRadius * sExteriorRadius)
-                        return true;
-                }
+                if (exterior && !isNearFarDoor(ptr))
+                    return true;
                 const VFS::Path::Normalized model = cls.getCorrectedModel(ptr);
                 if (model.empty())
                     return true;
@@ -1254,6 +1289,62 @@ namespace MWRender
                 ++objectCount;
                 return true;
             });
+
+            // The actors, standing idle where they are. Their cells are not in the scene, so they have no scene node
+            // or animation of their own.
+            const auto addActor = [&](const MWWorld::Ptr& ptr) {
+                if (!ptr.getRefData().isEnabled() || ptr.getRefData().getBaseNode() != nullptr)
+                    return true;
+                if (exterior && !isNearFarDoor(ptr))
+                    return true;
+                const MWWorld::Class& cls = ptr.getClass();
+                if (cls.getCreatureStats(ptr).isDead())
+                    return true;
+                // Actors turn about the vertical only.
+                ESM::Position pos = ptr.getRefData().getPosition();
+                pos.rot[0] = 0.f;
+                pos.rot[1] = 0.f;
+                osg::Vec3f scale(1.f, 1.f, 1.f);
+                cls.adjustScale(ptr, scale, true);
+                scale *= ptr.getCellRef().getScale();
+                osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(osg::Matrix::scale(scale)
+                    * osg::Matrix::rotate(Misc::Convert::makeOsgQuat(pos)) * osg::Matrix::translate(pos.asVec3()));
+                transform->setNodeMask(Mask_Actor);
+                transform->addCullCallback(new SceneUtil::LightListCallback);
+                try
+                {
+                    std::unique_ptr<Animation> animation;
+                    if (ptr.getType() == ESM::NPC::sRecordId)
+                        animation = std::make_unique<NpcAnimation>(ptr, transform, mResourceSystem, true);
+                    else
+                    {
+                        const VFS::Path::Normalized model = cls.getCorrectedModel(ptr);
+                        if (model.empty())
+                            return true;
+                        const VFS::Path::Normalized animationModel
+                            = Misc::ResourceHelpers::correctActorModelPath(model, mResourceSystem->getVFS());
+                        const bool animated = !(animationModel == model && model.value().ends_with(".nif"));
+                        animation = std::make_unique<CreatureAnimation>(
+                            ptr, std::string(animationModel.value()), mResourceSystem, animated, transform);
+                    }
+                    if (animation->hasAnimation("idle"))
+                        animation->play("idle", 1, BlendMask::BlendMask_All, false, 1.f, "start", "stop", 0.f,
+                            std::numeric_limits<uint32_t>::max(), true);
+                    animation->runAnimation(0.f);
+                    mActors.push_back(std::move(animation));
+                }
+                catch (const std::exception& e)
+                {
+                    Log(Debug::Warning) << "DoorPortal: failed to load " << ptr.getCellRef().getRefId() << ": "
+                                        << e.what();
+                    return true;
+                }
+                farSpace->addChild(transform);
+                ++actorCount;
+                return true;
+            };
+            cell->forEachType<ESM::NPC>(addActor);
+            cell->forEachType<ESM::Creature>(addActor);
         }
 
         // The far door, drawn where it stands when asked to (showFarDoor).
@@ -1285,7 +1376,7 @@ namespace MWRender
         setOpen(false);
 
         Log(Debug::Info) << "DoorPortal: showing " << destination.getCell()->getDisplayName() << " (" << farCells.size()
-                         << " cells, " << objectCount << " objects, " << lightCount << " lights, " << landCount
+                         << " cells, " << objectCount << " objects, " << lightCount << " lights, " << actorCount << " actors, " << landCount
                          << " pieces of land) through door " << door.getCellRef().getRefId() << " at "
                          << door.getRefData().getPosition().asVec3() << ", far door " << farDoor.getCellRef().getRefId()
                          << " at " << farDoor.getCellRef().getPosition().asVec3();

@@ -4,6 +4,7 @@
 #include <osg/Group>
 #include <osg/MatrixTransform>
 
+#include <components/esm/util.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/settings/values.hpp>
@@ -116,15 +117,30 @@ namespace Terrain
     {
         if (mChunkManager == nullptr)
             return nullptr;
-        const osg::Vec2f center(x + 0.5f, y + 0.5f);
-        osg::ref_ptr<osg::Node> chunk = mChunkManager->getChunk(1.f, center, 0, 0, false, osg::Vec3f(), true);
-        if (chunk == nullptr)
-            return nullptr;
+        // In parts, as the terrain grid loads a cell: a whole cell would be drawn with its blurry composite map
+        // instead of its texture layers.
+        const int splits = ESM::isEsm4Ext(mWorldspace) ? 2 : 4;
+        const float chunkSize = 1.f / splits;
         const float cellWorldSize = mStorage->getCellWorldSize(mWorldspace);
-        osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(
-            osg::Matrix::translate(center.x() * cellWorldSize, center.y() * cellWorldSize, 0.f));
-        transform->addChild(chunk);
-        return transform;
+        osg::ref_ptr<osg::Group> cell = new osg::Group;
+        for (int i = 0; i < splits; ++i)
+        {
+            for (int j = 0; j < splits; ++j)
+            {
+                const osg::Vec2f center(x + (i + 0.5f) * chunkSize, y + (j + 0.5f) * chunkSize);
+                osg::ref_ptr<osg::Node> chunk
+                    = mChunkManager->getChunk(chunkSize, center, 0, 0, false, osg::Vec3f(), true);
+                if (chunk == nullptr)
+                    continue;
+                osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(
+                    osg::Matrix::translate(center.x() * cellWorldSize, center.y() * cellWorldSize, 0.f));
+                transform->addChild(chunk);
+                cell->addChild(transform);
+            }
+        }
+        if (cell->getNumChildren() == 0)
+            return nullptr;
+        return cell;
     }
 
     void World::unloadCell(int x, int y)

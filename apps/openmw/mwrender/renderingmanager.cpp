@@ -653,6 +653,14 @@ namespace MWRender
         const MWWorld::Ptr& door, MWWorld::CellStore* destination, const std::vector<MWWorld::CellStore*>& farCells)
     {
         mDoorPortal->set(door, destination, farCells);
+        // From indoors, a doorway onto the street shows the sky; outdoors, it is drawn around the camera anyway.
+        const auto outdoors = [](const MWWorld::CellStore* cell) {
+            return cell != nullptr && (cell->getCell()->isExterior() || cell->getCell()->isQuasiExterior());
+        };
+        static const bool skyOff = getenv("OPENMW_DOOR_PORTAL_SKY") != nullptr
+            && std::string_view(getenv("OPENMW_DOOR_PORTAL_SKY")) == "0";
+        setDoorPortalSky(
+            !skyOff && mDoorPortal->isActive() && outdoors(destination) && !outdoors(door.getCell()));
     }
 
     void RenderingManager::setDoorPortalOpen(bool open)
@@ -668,6 +676,16 @@ namespace MWRender
     void RenderingManager::setDoorPortalLook(const DoorPortalLook& look)
     {
         mDoorPortal->setLook(look);
+    }
+
+    void RenderingManager::setDoorPortalSky(bool wanted)
+    {
+        if (wanted == mDoorPortalSky)
+            return;
+        mDoorPortalSky = wanted;
+        if (wanted)
+            mSky->setEnabled(true);
+        mDoorPortal->setSky(wanted ? mSky->getSkyNode() : nullptr);
     }
 
     DoorPortalLook RenderingManager::makeInteriorPortalLook(const MWWorld::Cell& cell) const
@@ -747,7 +765,9 @@ namespace MWRender
 
     void RenderingManager::setSkyEnabled(bool enabled)
     {
-        mSky->setEnabled(enabled);
+        // Indoors, the sky may still be wanted through a seamless door's doorway, but not around the camera.
+        mSky->setEnabled(enabled || mDoorPortalSky);
+        mSky->setMainViewVisible(enabled);
         if (enabled)
             mShadowManager->enableOutdoorMode();
         else
@@ -835,6 +855,7 @@ namespace MWRender
         {
             mEffectManager->update(dt);
             mSky->update(dt);
+            mDoorPortal->update(dt);
 
             const MWWorld::Ptr& player = mPlayerAnimation->getPtr();
             osg::Vec3f playerPos(player.getRefData().getPosition().asVec3());

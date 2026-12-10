@@ -567,6 +567,11 @@ namespace MWRender
         mEnabled = enabled;
     }
 
+    void SkyManager::setMainViewVisible(bool visible)
+    {
+        mSkyRootNode->setNodeMask(visible ? ~0u : 0u);
+    }
+
     void SkyManager::setMoonColour(bool red)
     {
         if (!mCreated)

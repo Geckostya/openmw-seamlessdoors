@@ -15,8 +15,9 @@ namespace MWRender
     class CreatureAnimation : public ActorAnimation
     {
     public:
-        CreatureAnimation(
-            const MWWorld::Ptr& ptr, const std::string& model, Resource::ResourceSystem* resourceSystem, bool animated);
+        /// @param parentNode Where to put the creature, its own scene node when null.
+        CreatureAnimation(const MWWorld::Ptr& ptr, const std::string& model, Resource::ResourceSystem* resourceSystem,
+            bool animated, osg::ref_ptr<osg::Group> parentNode = nullptr);
         virtual ~CreatureAnimation() {}
     };
 

@@ -852,6 +852,23 @@ namespace MWWorld
         if (!isExterior)
         {
             mRendering.setSkyEnabled(false);
+            // Seen through a seamless door's doorway, the sky outside is still what it is outdoors.
+            if (mRendering.isDoorPortalSkyWanted())
+            {
+                const MWRender::WeatherResult result = calculateWeatherResult(time.getHour(), duration, paused);
+                MWRender::SkyManager& sky = *mRendering.getSkyManager();
+                if (time.getHour() >= mTimeSettings.mNightStart || time.getHour() <= mSunriseTime)
+                    sky.sunDisable();
+                else
+                    sky.sunEnable();
+                bool isNight = false;
+                osg::Vec3f position = -calculateSunDirection(time.getHour(), isNight);
+                position.z() = 400.f - std::abs(position.x());
+                sky.setSunDirection(position);
+                sky.setMasserState(mMasser.calculateState(time));
+                sky.setSecundaState(mSecunda.calculateState(time));
+                sky.setWeather(result);
+            }
             stopSounds();
             mWindSpeed = 0.f;
             mCurrentWindSpeed = 0.f;

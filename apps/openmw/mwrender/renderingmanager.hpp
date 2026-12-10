@@ -175,6 +175,10 @@ namespace MWRender
         void setDoorPortalOpen(bool open);
         void showDoorPortalFarDoor(bool show);
         void setDoorPortalLook(const DoorPortalLook& look);
+
+        /// The sky is wanted through a seamless door's doorway while the player is indoors.
+        void setDoorPortalSky(bool wanted);
+        bool isDoorPortalSkyWanted() const { return mDoorPortalSky; }
         const DoorPortal& getDoorPortal() const { return *mDoorPortal; }
 
         /// How an interior is lit and fogged once the player is in it.
@@ -361,6 +365,7 @@ namespace MWRender
         std::unique_ptr<RecastMesh> mRecastMesh;
         std::unique_ptr<Pathgrid> mPathgrid;
         std::unique_ptr<Objects> mObjects;
+        bool mDoorPortalSky = false;
         std::unique_ptr<DoorPortal> mDoorPortal;
         std::unique_ptr<Water> mWater;
         std::unordered_map<ESM::RefId, WorldspaceChunkMgr> mWorldspaceChunks;

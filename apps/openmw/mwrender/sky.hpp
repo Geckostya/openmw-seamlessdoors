@@ -54,6 +54,12 @@ namespace MWRender
 
         void setEnabled(bool enabled);
 
+        /// The sky as drawn around the camera, for drawing it elsewhere too (through a seamless door's doorway).
+        osg::Group* getSkyNode() { return mSkyNode.get(); }
+
+        /// Whether the sky is drawn around the camera in the main view; it can be enabled for a doorway only.
+        void setMainViewVisible(bool visible);
+
         int getMasserPhase() const;
         ///< 0 new moon, 1 waxing or waning cresecent, 2 waxing or waning half,
         /// 3 waxing or waning gibbous, 4 full moon

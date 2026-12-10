@@ -2,6 +2,7 @@
 #define OPENMW_MWRENDER_DOORPORTAL_H
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -94,6 +95,7 @@ namespace MWRender
     /// shut rotation).
     osg::Vec3f getSwungDoorPosition(const MWWorld::ConstPtr& door, const DoorSwing& swing, float rotZ);
 
+    class Animation;
     class PortalLookCallback;
 
     /// Prototype of a "seamless door": draws the space behind a load door (a room seen from the street, the street
@@ -135,6 +137,12 @@ namespace MWRender
 
         void setLook(const DoorPortalLook& look);
 
+        /// Plays the far space's actors standing idle.
+        void update(float duration);
+
+        /// The sky to draw through the doorway (turned like the far space), or none.
+        void setSky(osg::Group* sky);
+
         bool isActive() const { return mRoot != nullptr; }
         const MWWorld::Ptr& getDoor() const { return mDoor; }
         MWWorld::CellStore* getDestination() const { return mDestination; }
@@ -167,7 +175,11 @@ namespace MWRender
         TerrainFactory mTerrainFactory;
         osg::ref_ptr<osg::Group> mRoot;
         osg::ref_ptr<PortalLookCallback> mLookCallback;
+        osg::ref_ptr<osg::Group> mSky;
+        osg::ref_ptr<osg::Group> mSkyRoot;
         osg::ref_ptr<osg::MatrixTransform> mFarDoorNode;
+        /// The far space's actors, drawn in its own nodes (their cells are not in the scene: no AI, no physics).
+        std::vector<std::unique_ptr<Animation>> mActors;
         bool mOpen = false;
         MWWorld::Ptr mDoor;
         MWWorld::Ptr mFarDoor;
