@@ -604,7 +604,7 @@ namespace MWWorld
             const MWRender::DoorPortal& portal = mRendering.getDoorPortal();
             // OPENMW_DOOR_PORTAL_NOWALK: nobody is carried through the doorway (debug: an eye past its plane).
             if (std::getenv("OPENMW_DOOR_PORTAL_NOWALK") == nullptr && portal.isActive()
-                && (pose.first - portal.getDoorwayCenter()) * portal.getInwardNormal() > 0.f)
+                && (pose.first - portal.getDoorwayCenter()) * portal.getInwardNormal() > portal.getTunnelDepth())
             {
                 // Past the doorway's plane: the same spot in the far space.
                 const osg::Matrix nearToFar = osg::Matrix::inverse(portal.getFarToNear());
@@ -871,7 +871,7 @@ namespace MWWorld
             // Measured from where the player stands now: no walk through starts until they move towards the door.
             mPortalLastDoor = door;
             const osg::Vec3f offset = playerPos - portal.getDoorwayCenter();
-            mPortalLastSide = offset * portal.getInwardNormal();
+            mPortalLastSide = offset * portal.getInwardNormal() - portal.getTunnelDepth();
         }
         walkThroughDoorPortal(open);
     }
@@ -891,7 +891,8 @@ namespace MWWorld
         const ESM::Position& playerPos = player.getRefData().getPosition();
         const osg::Vec3f offset = playerPos.asVec3() - portal.getDoorwayCenter();
         const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ portal.getInwardNormal();
-        const float side = offset * portal.getInwardNormal();
+        // Measured from the far end of the passage through the wall: the player is carried over there.
+        const float side = offset * portal.getInwardNormal() - portal.getTunnelDepth();
         const float lastSide = mPortalLastSide;
         mPortalLastSide = side;
         const bool inDoorway

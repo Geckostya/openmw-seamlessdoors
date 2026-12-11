@@ -433,6 +433,133 @@ namespace MWRender
             return hits;
         }
 
+        /// The outline of a doorway's passage where a plane across it cuts the walls, floor and top: rays from
+        /// @a axis (a point in the middle of the passage) all round, across @a along. A point for each ray, at
+        /// @a reach where it hits nothing (then not found).
+        struct Contour
+        {
+            std::vector<osg::Vec3f> mPoints;
+            std::vector<bool> mFound;
+            unsigned int mHits = 0;
+        };
+
+        Contour traceContour(
+            osg::Group& walls, const osg::Vec3f& axis, const osg::Vec3f& along, float reach, unsigned int count)
+        {
+            Contour contour;
+            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ along;
+            for (unsigned int k = 0; k < count; ++k)
+            {
+                const float angle = 2.f * osg::PIf * static_cast<float>(k) / static_cast<float>(count);
+                const osg::Vec3f direction = lateral * std::cos(angle) + osg::Vec3f(0, 0, 1) * std::sin(angle);
+                osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector
+                    = new osgUtil::LineSegmentIntersector(axis, axis + direction * reach);
+                intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_NEAREST);
+                osgUtil::IntersectionVisitor visitor(intersector);
+                walls.accept(visitor);
+                const bool found = intersector->containsIntersections();
+                contour.mPoints.push_back(found ? osg::Vec3f(intersector->getFirstIntersection().getWorldIntersectPoint())
+                                                : axis + direction * reach);
+                contour.mFound.push_back(found);
+                if (found)
+                    ++contour.mHits;
+            }
+            // A ray that slips past the edge of something (a post, a beam) lands far from its neighbours and leaves a
+            // tooth in the outline: such a point takes the middle distance of the five around it.
+            std::vector<float> radii;
+            for (const osg::Vec3f& point : contour.mPoints)
+                radii.push_back((point - axis).length());
+            for (unsigned int k = 0; k < count; ++k)
+            {
+                std::vector<float> around;
+                for (int d = -2; d <= 2; ++d)
+                    around.push_back(radii[(k + count + d) % count]);
+                const float middle = median(around);
+                if (std::abs(radii[k] - middle) > 5.f && radii[k] > 0.f)
+                {
+                    contour.mPoints[k] = axis + (contour.mPoints[k] - axis) * (middle / radii[k]);
+                    contour.mFound[k] = true;
+                }
+            }
+            return contour;
+        }
+
+        /// The lining of the passage between two doorways: a band of faces from outline @a from to outline @a to
+        /// (the same number of points, going round the same way), facing the passage's axis. Either its floor
+        /// (@a floor) or the rest. Null if there is nothing of that kind.
+        osg::ref_ptr<osg::Geometry> makeLining(const Contour& from, const Contour& to, const osg::Vec3f& axis,
+            const osg::Vec3f& along, bool floor)
+        {
+            constexpr float textureSize = 128.f;
+            const std::size_t count = from.mPoints.size();
+            osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
+            osg::ref_ptr<osg::Vec4Array> colours = new osg::Vec4Array;
+            osg::ref_ptr<osg::Vec4Array> tangents = new osg::Vec4Array;
+            osg::ref_ptr<osg::DrawElementsUShort> indices = new osg::DrawElementsUShort(GL_TRIANGLES);
+            float around = 0.f;
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                const std::size_t next = (k + 1) % count;
+                const osg::Vec3f corners[] = { from.mPoints[k], from.mPoints[next], to.mPoints[next], to.mPoints[k] };
+                const float step = (corners[1] - corners[0]).length();
+                const float start = around;
+                around += step;
+                if (!from.mFound[k] || !from.mFound[next] || !to.mFound[k] || !to.mFound[next])
+                    continue;
+                osg::Vec3f normal = (corners[1] - corners[0]) ^ (corners[3] - corners[0]);
+                if (normal.normalize() == 0.f)
+                    continue;
+                const osg::Vec3f middle = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25f;
+                if (normal * (axis - middle) < 0.f)
+                    normal = -normal;
+                // The floor: what lies flat, under the axis.
+                const bool flat = normal.z() > 0.8f && middle.z() < axis.z();
+                if (flat != floor)
+                    continue;
+                osg::Vec3f tangent = corners[1] - corners[0];
+                tangent.normalize();
+                const GLushort base = static_cast<GLushort>(vertices->size());
+                for (unsigned int c = 0; c < 4; ++c)
+                {
+                    vertices->push_back(corners[c]);
+                    normals->push_back(normal);
+                    colours->push_back(osg::Vec4f(1.f, 1.f, 1.f, 1.f));
+                    tangents->push_back(osg::Vec4f(tangent, 1.f));
+                    const float u = (c == 0 || c == 3 ? start : start + step) / textureSize;
+                    uvs->push_back(osg::Vec2f(u, ((corners[c] - axis) * along) / textureSize));
+                }
+                for (const GLushort index : { 0, 1, 2, 0, 2, 3 })
+                    indices->push_back(base + index);
+            }
+            if (indices->empty())
+                return nullptr;
+            osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+            geometry->setVertexArray(vertices);
+            geometry->setNormalArray(normals, osg::Array::BIND_PER_VERTEX);
+            geometry->setColorArray(colours, osg::Array::BIND_PER_VERTEX);
+            for (unsigned int unit = 0; unit < 7; ++unit)
+                geometry->setTexCoordArray(unit, uvs, osg::Array::BIND_PER_VERTEX);
+            geometry->setTexCoordArray(7, tangents, osg::Array::BIND_PER_VERTEX);
+            geometry->addPrimitiveSet(indices);
+            geometry->setCullingActive(false);
+            return geometry;
+        }
+
+        /// @a node under the state sets of @a look, outermost first: drawn as what they were taken from is.
+        osg::ref_ptr<osg::Node> wrapLook(osg::ref_ptr<osg::Node> node, const std::vector<osg::ref_ptr<osg::StateSet>>& look)
+        {
+            for (auto it = look.rbegin(); it != look.rend(); ++it)
+            {
+                osg::ref_ptr<osg::Group> holder = new osg::Group;
+                holder->setStateSet(*it);
+                holder->addChild(node);
+                node = holder;
+            }
+            return node;
+        }
+
         /// How what a ray from @a from to @a to first hits of @a walls is drawn: the state sets on the way down to
         /// it, outermost first (its texture, material and shader among them). Empty if nothing is hit, or it has no
         /// texture.
@@ -736,6 +863,17 @@ namespace MWRender
                 sForced);
             stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
             stateSet->setMode(GL_DEPTH_CLAMP, sForced);
+            return stateSet;
+        }
+
+        /// The passage's lining: drawn with the far space, where that shows, as part of the scene.
+        osg::ref_ptr<osg::StateSet> makeLiningStateSet()
+        {
+            osg::ref_ptr<osg::StateSet> stateSet = new osg::StateSet;
+            stateSet->setRenderBinDetails(RenderBin_PortalFarSpace, "RenderBin");
+            stateSet->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0.0, 1.0, true), sForced);
+            stateSet->setAttributeAndModes(makeStencilTest(osg::Stencil::EQUAL, sStencilFar), sForced);
+            stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
             return stateSet;
         }
 
@@ -1573,6 +1711,14 @@ namespace MWRender
         const osg::Matrix nearToFarSpace = osg::Matrix::inverse(mFarToNear);
         osg::ref_ptr<osg::Group> nearWalls
             = collectWalls(sceneManager, door, mDoorwayCenter, 4.f * mDoorwayHalfWidth + 256.f);
+        // OPENMW_DOOR_PORTAL_LINING: how deep the lining between the two doorways is (0: none, the spaces meet at the
+        // plane and the wall's end is a flat face).
+        float liningDepth = std::getenv("OPENMW_DOOR_PORTAL_LINING") != nullptr
+            ? static_cast<float>(std::atof(std::getenv("OPENMW_DOOR_PORTAL_LINING")))
+            : 16.f;
+        Contour nearOutline;
+        Contour farOutline;
+        osg::Vec3f liningAxis;
         float maskAt = 0.f; // where the player's space ends, along the inward normal from the plane (not past it)
         float clipAt = 0.f; // where the far space begins (not before it)
         {
@@ -1589,6 +1735,29 @@ namespace MWRender
                     clipAt = std::max(clipAt, 0.25f - hit);
             Log(Debug::Info) << "DoorPortal: the player's space ends " << maskAt << " from the doorway's plane, the far"
                              << " space begins " << clipAt << " from it";
+
+            // The two doorways' outlines, each just inside its own space, for the lining between them.
+            if (liningDepth > 0.f)
+            {
+                constexpr unsigned int count = 64;
+                const float reach = std::sqrt(mDoorwayHalfWidth * mDoorwayHalfWidth + 0.25f * height * height) + 32.f;
+                liningAxis = mDoorwayCenter + osg::Vec3f(0, 0, 0.5f * height);
+                nearOutline = traceContour(*nearWalls, liningAxis - mInwardNormal * 2.f, mInwardNormal, reach, count);
+                farOutline = traceContour(*farWalls, (liningAxis + mInwardNormal * 2.f) * nearToFarSpace,
+                    osg::Matrix::transform3x3(mInwardNormal, nearToFarSpace), reach, count);
+                Log(Debug::Info) << "DoorPortal: doorway outlines: " << nearOutline.mHits << " and " << farOutline.mHits
+                                 << " of " << count << " points found";
+                if (nearOutline.mHits < count / 2 || farOutline.mHits < count / 2)
+                    liningDepth = 0.f;
+            }
+        }
+        // The far space stands back by the lining's depth: the thickness of the wall, which neither space has.
+        mTunnelDepth = liningDepth;
+        if (liningDepth > 0.f)
+        {
+            mFarToNear = mFarToNear * osg::Matrix::translate(mInwardNormal * liningDepth);
+            for (osg::Vec3f& point : farOutline.mPoints)
+                point = point * mFarToNear;
         }
 
         // The door's shape in the doorway's plane: its own mesh as it stands shut, squashed flat. Its bounding box
@@ -1634,7 +1803,7 @@ namespace MWRender
         // (OPENMW_DOOR_PORTAL_NOWALL: the whole doorway is the opening).
         osg::ref_ptr<osg::Node> opening;
         const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ mInwardNormal;
-        if (std::getenv("OPENMW_DOOR_PORTAL_NOWALL") == nullptr)
+        if (std::getenv("OPENMW_DOOR_PORTAL_NOWALL") == nullptr && liningDepth == 0.f)
         {
             try
             {
@@ -1742,18 +1911,32 @@ namespace MWRender
                 if (!look.empty())
                     break;
             }
-            if (!look.empty())
+            if (!look.empty() && liningDepth > 0.f)
+            {
+                // The lining: from this doorway's outline to the far one's, the walls and top drawn as the wall
+                // beside the door is, the floor as the floor in front of it is.
+                const osg::Vec3f foot = liningAxis - mInwardNormal * 16.f;
+                std::vector<osg::ref_ptr<osg::StateSet>> floorLook
+                    = findWallLook(*nearWalls, foot, foot - osg::Vec3f(0, 0, doorTop));
+                if (floorLook.empty())
+                    floorLook = look;
+                osg::ref_ptr<osg::Group> lining = new osg::Group;
+                if (osg::ref_ptr<osg::Geometry> sides
+                    = makeLining(nearOutline, farOutline, liningAxis, mInwardNormal, false))
+                    lining->addChild(wrapLook(sides, look));
+                if (osg::ref_ptr<osg::Geometry> floor
+                    = makeLining(nearOutline, farOutline, liningAxis, mInwardNormal, true))
+                    lining->addChild(wrapLook(floor, floorLook));
+                addPass(root, "Door Portal Lining", makeLiningStateSet(), lining)
+                    ->addCullCallback(new SceneUtil::LightListCallback);
+                Log(Debug::Info) << "DoorPortal: lining " << liningDepth << " deep between the doorways";
+            }
+            else if (!look.empty())
             {
                 // Drawn as that wall is: under copies of its state sets.
                 osg::ref_ptr<osg::Node> face = makeWallFace(mDoorwayCenter, mInwardNormal, maskAt,
                     mDoorwayHalfWidth + frameMargin, -8.f, doorTop + frameMargin);
-                for (auto it = look.rbegin(); it != look.rend(); ++it)
-                {
-                    osg::ref_ptr<osg::Group> holder = new osg::Group;
-                    holder->setStateSet(*it);
-                    holder->addChild(face);
-                    face = holder;
-                }
+                face = wrapLook(face, look);
                 addPass(root, "Door Portal Wall Face", makeWallFaceStateSet(), face)
                     ->addCullCallback(new SceneUtil::LightListCallback);
                 Log(Debug::Info) << "DoorPortal: wall face drawn like the wall beside the door (" << look.size()
@@ -1931,7 +2114,7 @@ namespace MWRender
         const osg::Matrix nearToFar = osg::Matrix::inverse(mFarToNear);
         const osg::Plane clipPlane(
             osg::Matrix::transform3x3(mInwardNormal, nearToFar),
-            (mDoorwayCenter + mInwardNormal * clipAt) * nearToFar);
+            (mDoorwayCenter + mInwardNormal * (clipAt + mTunnelDepth)) * nearToFar);
         // Not plane 0, which the water's reflection uses.
         osg::ref_ptr<osg::ClipNode> clip = new osg::ClipNode;
         clip->addClipPlane(new osg::ClipPlane(1, clipPlane));

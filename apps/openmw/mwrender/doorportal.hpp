@@ -171,6 +171,9 @@ namespace MWRender
         /// (negative and positive). Round organic doors are thick.
         float getDoorwayOuterFace() const { return mDoorwayOuterFace; }
         float getDoorwayInnerFace() const { return mDoorwayInnerFace; }
+        /// How far past the doorway's plane the far space begins: between the two is the passage through the wall,
+        /// which belongs to the player's space until they are through it.
+        float getTunnelDepth() const { return mTunnelDepth; }
 
     private:
         bool build(const MWWorld::Ptr& door, MWWorld::CellStore& destination,
@@ -198,6 +201,7 @@ namespace MWRender
         float mDoorwayHalfWidth = 0.f;
         float mDoorwayOuterFace = 0.f;
         float mDoorwayInnerFace = 0.f;
+        float mTunnelDepth = 0.f;
     };
 }
 
