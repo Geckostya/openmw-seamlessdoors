@@ -4,8 +4,8 @@
 #include <osg/Vec2i>
 #include <osg/Vec4i>
 
-#include "positioncellgrid.hpp"
 #include "doorstate.hpp"
+#include "positioncellgrid.hpp"
 #include "ptr.hpp"
 
 #include <memory>
@@ -131,7 +131,6 @@ namespace MWWorld
         Ptr mPortalHiddenDoor;
         unsigned int mPortalHiddenDoorMask = 0;
         // Inside, the door is worked from here (the street door's cell isn't active): opening or shutting.
-        int mPortalWalkFrames = 0;
         DoorState mPortalMasterTurn = DoorState::Idle;
         bool mSeamlessCellChange = false;
         struct PendingPortalWalk
@@ -161,7 +160,6 @@ namespace MWWorld
         /// The cells drawn behind @a door, which leads to @a destination: the interior itself, or the exterior cells
         /// around the spot the door leads to.
         std::vector<CellStore*> getPortalFarCells(const Ptr& door, CellStore& destination);
-        void runDoorPortalDebug();
         void preloadExteriorGrid(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
         void preloadFastTravelDestinations(
             const osg::Vec3f& playerPos, std::vector<PositionCellGrid>& exteriorPositions);

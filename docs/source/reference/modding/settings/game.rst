@@ -511,3 +511,40 @@ Game Settings
 
    If enabled, focused object selection will account for terrain.
    The default behavior matches Morrowind, allowing objects partially or totally submerged in terrain to gain focus.
+
+.. omw-setting::
+   :title: seamless doors
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   If enabled, load doors open onto the space behind them: the interior or street is drawn through the open
+   doorway, and the player walks through it without a loading screen.
+   Flat doors, such as trapdoors, keep the usual loading screen.
+
+.. omw-setting::
+   :title: seamless door model swaps
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   If enabled together with seamless doors, one-sided load door models are drawn as the matching two-sided vanilla
+   door models, so that the door looks right from both sides of the doorway.
+
+.. omw-setting::
+   :title: seamless door lining depth
+   :type: float32
+   :range: 0 to 128
+   :default: 16.0
+
+   With seamless doors, how deep the lining that joins the outlines of the two doorways is.
+   0 disables the lining: the two spaces meet at the doorway's plane and the end of the wall is a flat face.
+
+.. omw-setting::
+   :title: seamless door lining shade
+   :type: float32
+   :range: 0 to 1
+   :default: 0.35
+
+   With seamless doors, the vertex colour shade of the lining between the two doorways
+   (0 is black, 1 is unshaded), like the shade models carry in their nooks.

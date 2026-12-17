@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -14,26 +13,26 @@
 #include <osg/ClipNode>
 #include <osg/ClipPlane>
 #include <osg/ColorMask>
-#include <osg/CullFace>
 #include <osg/ComputeBoundsVisitor>
+#include <osg/CullFace>
 #include <osg/Geometry>
 #include <osg/Group>
-#include <osg/io_utils>
 #include <osg/MatrixTransform>
 #include <osg/PolygonOffset>
-#include <osg/Switch>
 #include <osg/Program>
 #include <osg/Shader>
 #include <osg/Stencil>
+#include <osg/Switch>
 #include <osg/TriangleFunctor>
+#include <osg/io_utils>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/IntersectionVisitor>
 #include <osgUtil/LineSegmentIntersector>
 #include <osgUtil/RenderStage>
 
 #include <components/debug/debuglog.hpp>
-#include <components/esm3/loaddoor.hpp>
 #include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loaddoor.hpp>
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadstat.hpp>
@@ -46,15 +45,16 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/lightutil.hpp>
 #include <components/sceneutil/nodecallback.hpp>
+#include <components/settings/values.hpp>
 
+#include "../mwmechanics/creaturestats.hpp"
 #include "../mwworld/cell.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
-#include "../mwmechanics/creaturestats.hpp"
 
+#include "../mwworld/livecellref.hpp"
 #include "creatureanimation.hpp"
 #include "npcanimation.hpp"
-#include "../mwworld/livecellref.hpp"
 
 #include "skyutil.hpp"
 #include "vismask.hpp"
@@ -242,9 +242,10 @@ namespace MWRender
                 if (std::abs(where - center) > 0.15f * width)
                     end = where > center ? 1 : -1;
             }
-            Log(Debug::Info) << "DoorPortal: door model " << model.value() << ": " << sorted.size()
-                             << " triangles, sticking out " << outArea / total * 100.f << "% of the area, at "
-                             << (width > 0.f ? (where - center) / width : 0.f) << " of the width: handle at end " << end;
+            Log(Debug::Verbose) << "DoorPortal: door model " << model.value() << ": " << sorted.size()
+                                << " triangles, sticking out " << outArea / total * 100.f << "% of the area, at "
+                                << (width > 0.f ? (where - center) / width : 0.f) << " of the width: handle at end "
+                                << end;
             return end;
         }
 
@@ -260,8 +261,8 @@ namespace MWRender
                 shape.mBounds = getLocalBounds(sceneManager, model);
                 if (shape.mBounds.valid())
                 {
-                    shape.mAlongX = shape.mBounds.xMax() - shape.mBounds.xMin()
-                        >= shape.mBounds.yMax() - shape.mBounds.yMin();
+                    shape.mAlongX
+                        = shape.mBounds.xMax() - shape.mBounds.xMin() >= shape.mBounds.yMax() - shape.mBounds.yMin();
                     shape.mLeafLow = shape.mLeafHigh = shape.mBounds.center()[shape.mAlongX ? 1 : 0];
                     osg::ref_ptr<const osg::Node> node = sceneManager.getTemplate(model);
                     TriangleCollector collector;
@@ -277,8 +278,8 @@ namespace MWRender
             return cache.emplace(std::string(model.value()), shape).first->second;
         }
 
-        int findSwappedHandleEnd(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original,
-            const DoorShape& shape);
+        int findSwappedHandleEnd(
+            Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original, const DoorShape& shape);
 
         /// The door's own model's shape, with the handle of the model drawn in its place if that is swapped.
         const DoorShape& getDoorShape(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door)
@@ -308,8 +309,8 @@ namespace MWRender
         osg::Vec3f getDoorAnchor(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door)
         {
             const osg::BoundingBox bounds = getDoorBounds(sceneManager, door);
-            const osg::Vec3f local = bounds.valid() ? osg::Vec3f(bounds.center().x(), bounds.center().y(), bounds.zMin())
-                                                    : osg::Vec3f();
+            const osg::Vec3f local
+                = bounds.valid() ? osg::Vec3f(bounds.center().x(), bounds.center().y(), bounds.zMin()) : osg::Vec3f();
             return local * makeObjectMatrix(door.getCellRef().getPosition(), door.getCellRef().getScale());
         }
 
@@ -333,8 +334,8 @@ namespace MWRender
         }
 
         /// The statics around a door: the walls its doorway is cut into.
-        osg::ref_ptr<osg::Group> collectWalls(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door,
-            const osg::Vec3f& anchor, float reach)
+        osg::ref_ptr<osg::Group> collectWalls(
+            Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door, const osg::Vec3f& anchor, float reach)
         {
             osg::ref_ptr<osg::Group> walls = new osg::Group;
             door.getCell()->forEachConst([&](const MWWorld::ConstPtr& ptr) {
@@ -363,59 +364,17 @@ namespace MWRender
             return walls;
         }
 
-        /// Where the surfaces of a doorway's passage (its sides, top and floor) are, by depth into the door's own
-        /// space from @a center (on the doorway's plane, at the floor in the middle): rays from the passage's axis
-        /// sideways, up and down. For each depth the distances at which they hit, or -1.
-        struct PassageProfile
-        {
-            struct Row
-            {
-                float mDepth;
-                float mLeft, mRight, mUp, mDown;
-            };
-            std::vector<Row> mRows;
-        };
-
-        PassageProfile measurePassage(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door,
-            const osg::Vec3f& center, const osg::Vec3f& into, float halfWidth, float height)
-        {
-            PassageProfile profile;
-            osg::ref_ptr<osg::Group> walls = collectWalls(sceneManager, door, center, 4.f * halfWidth + 256.f);
-            if (walls->getNumChildren() == 0)
-                return profile;
-            const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ into;
-            const osg::Vec3f up(0, 0, 1);
-            auto cast = [&](const osg::Vec3f& from, const osg::Vec3f& direction, float reach) -> float {
-                osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector
-                    = new osgUtil::LineSegmentIntersector(from, from + direction * reach);
-                intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_NEAREST);
-                osgUtil::IntersectionVisitor visitor(intersector);
-                walls->accept(visitor);
-                if (!intersector->containsIntersections())
-                    return -1.f;
-                return static_cast<float>((intersector->getFirstIntersection().getWorldIntersectPoint() - from).length());
-            };
-            for (float depth = -8.f; depth <= 64.f; depth += 2.f)
-            {
-                const osg::Vec3f axis = center + into * depth + up * (0.5f * height);
-                profile.mRows.push_back({ depth, cast(axis, lateral, halfWidth + 32.f),
-                    cast(axis, -lateral, halfWidth + 32.f), cast(axis, up, 0.5f * height + 32.f),
-                    cast(axis, -up, 0.5f * height + 32.f) });
-            }
-            return profile;
-        }
-
         /// What stands in a doorway at about its plane: buildings keep a backdrop right behind their doors (dark, or a
         /// piece of wall), a hair to either side of where the leaf's back is reckoned to be. Rays through the
         /// doorway (@a halfWidth wide, @a height high, from @a center on the plane at the floor) from 8 before the
         /// plane to 8 past it along @a along. Where each first hits something, from the plane along @a along.
-        std::vector<float> findBackdrop(osg::Group& walls, const osg::Vec3f& center, const osg::Vec3f& along,
-            float halfWidth, float height)
+        std::vector<float> findBackdrop(
+            osg::Group& walls, const osg::Vec3f& center, const osg::Vec3f& along, float halfWidth, float height)
         {
             std::vector<float> hits;
             const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ along;
-            const std::pair<float, float> spots[] = { { 0.f, 0.5f }, { -0.4f, 0.3f }, { 0.4f, 0.3f }, { -0.4f, 0.7f },
-                { 0.4f, 0.7f } };
+            const std::pair<float, float> spots[]
+                = { { 0.f, 0.5f }, { -0.4f, 0.3f }, { 0.4f, 0.3f }, { -0.4f, 0.7f }, { 0.4f, 0.7f } };
             for (const auto& [across, up] : spots)
             {
                 const osg::Vec3f from
@@ -463,7 +422,8 @@ namespace MWRender
                 walls.accept(visitor);
                 if (!intersector->containsIntersections())
                     return -1.f;
-                return static_cast<float>((intersector->getFirstIntersection().getWorldIntersectPoint() - from).length());
+                return static_cast<float>(
+                    (intersector->getFirstIntersection().getWorldIntersectPoint() - from).length());
             };
             // A ray that slips past the edge of something (a post, a beam) lands far from its neighbours and leaves a
             // tooth in the outline: such a distance becomes the middle one of the five around it.
@@ -517,7 +477,8 @@ namespace MWRender
             };
             const auto sidePoint = [&](unsigned int k, const std::vector<float>& side, float sign) {
                 // The lowest point is the corner, on the floor.
-                const float z = k == 0 ? floor : floor + 3.f + (middleHeight - 3.f) * static_cast<float>(k) / (sideCount - 1);
+                const float z
+                    = k == 0 ? floor : floor + 3.f + (middleHeight - 3.f) * static_cast<float>(k) / (sideCount - 1);
                 add(origin + up * z + lateral * (sign * (side[k] >= 0.f ? side[k] : halfWidth)), side[k] >= 0.f);
             };
             for (unsigned int k = 0; k < sideCount; ++k)
@@ -544,8 +505,8 @@ namespace MWRender
         /// The lining of the passage between two doorways: a band of faces from outline @a from to outline @a to
         /// (the same number of points, going round the same way), facing the passage's axis. Either its floor
         /// (@a floor) or the rest. Null if there is nothing of that kind.
-        osg::ref_ptr<osg::Geometry> makeLining(const Contour& from, const Contour& to, const osg::Vec3f& axis,
-            const osg::Vec3f& along, bool floor)
+        osg::ref_ptr<osg::Geometry> makeLining(
+            const Contour& from, const Contour& to, const osg::Vec3f& axis, const osg::Vec3f& along, bool floor)
         {
             constexpr float textureSize = 128.f;
             const std::size_t count = from.mPoints.size();
@@ -583,9 +544,7 @@ namespace MWRender
                     vertices->push_back(corners[c]);
                     normals->push_back(normal);
                     // Models carry the shade of their nooks in their vertex colours; a passage through a wall is one.
-                    static const float shade = std::getenv("OPENMW_DOOR_PORTAL_SHADE") != nullptr
-                        ? static_cast<float>(std::atof(std::getenv("OPENMW_DOOR_PORTAL_SHADE")))
-                        : 0.35f;
+                    const float shade = Settings::game().mSeamlessDoorLiningShade;
                     colours->push_back(osg::Vec4f(shade, shade, shade, 1.f));
                     tangents->push_back(osg::Vec4f(tangent, 1.f));
                     const float u = (c == 0 || c == 3 ? start : start + step) / textureSize;
@@ -609,7 +568,8 @@ namespace MWRender
         }
 
         /// @a node under the state sets of @a look, outermost first: drawn as what they were taken from is.
-        osg::ref_ptr<osg::Node> wrapLook(osg::ref_ptr<osg::Node> node, const std::vector<osg::ref_ptr<osg::StateSet>>& look)
+        osg::ref_ptr<osg::Node> wrapLook(
+            osg::ref_ptr<osg::Node> node, const std::vector<osg::ref_ptr<osg::StateSet>>& look)
         {
             for (auto it = look.rbegin(); it != look.rend(); ++it)
             {
@@ -666,8 +626,8 @@ namespace MWRender
             osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
             osg::ref_ptr<osg::Vec4Array> colours = new osg::Vec4Array;
             osg::ref_ptr<osg::Vec4Array> tangents = new osg::Vec4Array;
-            const std::pair<float, float> corners[] = { { -halfWidth, bottom }, { halfWidth, bottom },
-                { halfWidth, top }, { -halfWidth, top } };
+            const std::pair<float, float> corners[]
+                = { { -halfWidth, bottom }, { halfWidth, bottom }, { halfWidth, top }, { -halfWidth, top } };
             for (const auto& [across, up] : corners)
             {
                 const osg::Vec3f vertex = base + lateral * across + osg::Vec3f(0, 0, up);
@@ -852,11 +812,13 @@ namespace MWRender
         /// (@a wall) with the dark of a wall's thickness.
         osg::ref_ptr<osg::Geometry> makeScreenQuad(bool wall)
         {
-            static const char* vertex = "#version 120\n"
-                                        "void main() { gl_Position = vec4(gl_Vertex.xy, 0.0, 1.0); }\n";
-            static const char* fragment = "#version 120\n"
-                                          "uniform vec4 portalBackground;\n"
-                                          "void main() { gl_FragData[0] = vec4(portalBackground.rgb, 1.0); }\n";
+            static const char* vertex
+                = "#version 120\n"
+                  "void main() { gl_Position = vec4(gl_Vertex.xy, 0.0, 1.0); }\n";
+            static const char* fragment
+                = "#version 120\n"
+                  "uniform vec4 portalBackground;\n"
+                  "void main() { gl_FragData[0] = vec4(portalBackground.rgb, 1.0); }\n";
             static const char* wallFragment
                 = "#version 120\n"
                   "void main() { gl_FragData[0] = vec4(" WALL_COLOUR ", 1.0); }\n";
@@ -918,9 +880,8 @@ namespace MWRender
                     ? new SceneUtil::AutoDepth(osg::Depth::ALWAYS, nearDepth, nearDepth, true)
                     : new SceneUtil::AutoDepth(osg::Depth::ALWAYS, 0.0, 1.0, true),
                 sForced);
-            stateSet->setAttributeAndModes(
-                nearest ? makeStencilTest(osg::Stencil::EQUAL, sStencilFar)
-                        : makeStencilTest(osg::Stencil::LEQUAL, sStencilWall),
+            stateSet->setAttributeAndModes(nearest ? makeStencilTest(osg::Stencil::EQUAL, sStencilFar)
+                                                   : makeStencilTest(osg::Stencil::LEQUAL, sStencilWall),
                 sForced);
             stateSet->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
             stateSet->setMode(GL_DEPTH_CLAMP, sForced);
@@ -1019,8 +980,9 @@ namespace MWRender
                 = "#version 120\n"
                   "uniform mat4 projectionMatrix;\n"
                   "void main() { gl_Position = projectionMatrix * (gl_ModelViewMatrix * gl_Vertex); }\n";
-            static const char* fragment = "#version 120\n"
-                                          "void main() { gl_FragData[0] = vec4(" WALL_COLOUR ", 1.0); }\n";
+            static const char* fragment
+                = "#version 120\n"
+                  "void main() { gl_FragData[0] = vec4(" WALL_COLOUR ", 1.0); }\n";
             osg::ref_ptr<osg::Program> program = new osg::Program;
             program->setName("Door Portal Mask");
             program->addShader(new osg::Shader(osg::Shader::VERTEX, vertex));
@@ -1065,8 +1027,8 @@ namespace MWRender
     class PortalModeCallback : public SceneUtil::NodeCallback<PortalModeCallback, osg::Node*, osgUtil::CullVisitor*>
     {
     public:
-        PortalModeCallback(const osg::Vec3f& center, const osg::Vec3f& inward, float halfWidth, float bottom,
-            float top, osg::Switch* front, osg::Switch* past, osg::Switch* frame)
+        PortalModeCallback(const osg::Vec3f& center, const osg::Vec3f& inward, float halfWidth, float bottom, float top,
+            osg::Switch* front, osg::Switch* past, osg::Switch* frame)
             : mCenter(center)
             , mInward(inward)
             , mHalfWidth(halfWidth)
@@ -1082,17 +1044,11 @@ namespace MWRender
         {
             const osg::Vec3f offset = cv->getEyeLocal() - mCenter;
             const float side = offset * mInward;
-            static const bool debug = std::getenv("OPENMW_DOOR_PORTAL_DEBUG") != nullptr;
-            if (debug && cv->getFrameStamp() != nullptr && cv->getFrameStamp()->getFrameNumber() % 30 == 0)
-                Log(Debug::Info) << "DoorPortal debug: eye " << cv->getEyeLocal() << ", side " << side;
-            // OPENMW_DOOR_PORTAL_NOPAST: no doorway for an eye past its plane (debug).
-            static const bool noPast = std::getenv("OPENMW_DOOR_PORTAL_NOPAST") != nullptr;
             const bool past = side > -0.05f;
             if (past)
             {
                 const float across = offset * (osg::Vec3f(0, 0, 1) ^ mInward);
-                if (noPast || side > 512.f || std::abs(across) > mHalfWidth || offset.z() < mBottom
-                    || offset.z() > mTop)
+                if (side > 512.f || std::abs(across) > mHalfWidth || offset.z() < mBottom || offset.z() > mTop)
                     return;
             }
             if (past)
@@ -1107,9 +1063,7 @@ namespace MWRender
                 // The frame around the door only counts from in the doorway, where the eye can see past the end of
                 // the walls. From further away those hide it, and what is seen beside the door behind its plane is
                 // the building's own, such as the round wall around a Telvanni door.
-                static const float frameDistance = std::getenv("OPENMW_DOOR_PORTAL_FRAMEDIST") != nullptr
-                    ? static_cast<float>(std::atof(std::getenv("OPENMW_DOOR_PORTAL_FRAMEDIST")))
-                    : 48.f;
+                constexpr float frameDistance = 48.f;
                 if (side > -frameDistance)
                     mFrame->setAllChildrenOn();
                 else
@@ -1131,8 +1085,7 @@ namespace MWRender
 
     /// Lights and fogs the far space like it is once the player is in it: its own sun, ambient and fog instead of
     /// those of the player's space. Also gives the doorway its background colour.
-    class PortalLookCallback
-        : public SceneUtil::NodeCallback<PortalLookCallback, osg::Node*, osgUtil::CullVisitor*>
+    class PortalLookCallback : public SceneUtil::NodeCallback<PortalLookCallback, osg::Node*, osgUtil::CullVisitor*>
     {
     public:
         explicit PortalLookCallback(const osg::Matrix& farToNear)
@@ -1175,10 +1128,7 @@ namespace MWRender
             stateSet->getUniform("fog.color")->set(mLook.mFogColor);
             stateSet->getUniform("fog.start")->set(mLook.mFogStart);
             stateSet->getUniform("fog.end")->set(mLook.mFogEnd);
-            // OPENMW_DOOR_PORTAL_BGDEBUG paints the doorway's background magenta, to tell it from dark meshes.
-            static const bool magenta = std::getenv("OPENMW_DOOR_PORTAL_BGDEBUG") != nullptr;
-            stateSet->getUniform("portalBackground")
-                ->set(magenta ? osg::Vec4f(1.f, 0.f, 1.f, 1.f) : mLook.mBackground);
+            stateSet->getUniform("portalBackground")->set(mLook.mBackground);
             cv->pushStateSet(stateSet);
             traverse(node, cv);
             cv->popStateSet();
@@ -1215,8 +1165,7 @@ namespace MWRender
 
     namespace
     {
-        // One-sided load door leaves and the vanilla two-sided doors drawn instead (see doors/DOORS.md).
-        // OPENMW_DOOR_PORTAL_SWAPS="original=replacement;..." adds to or overrides these, for trying pairs out.
+        // One-sided load door leaves and the vanilla two-sided doors drawn instead.
         std::map<std::string, std::string, std::less<>> makeDoorSwaps()
         {
             std::map<std::string, std::string, std::less<>> swaps{
@@ -1242,26 +1191,6 @@ namespace MWRender
                 { "meshes/d/ex_colony_door04.nif", "meshes/d/ex_colony_door06.nif" },
                 { "meshes/d/ex_colony_door05.nif", "meshes/d/ex_colony_door06.nif" },
             };
-            if (const char* extra = std::getenv("OPENMW_DOOR_PORTAL_SWAPS"))
-            {
-                std::string_view rest(extra);
-                while (!rest.empty())
-                {
-                    const std::size_t end = std::min(rest.find(';'), rest.size());
-                    const std::string_view pair = rest.substr(0, end);
-                    const std::size_t equals = pair.find('=');
-                    if (equals != std::string_view::npos)
-                    {
-                        const VFS::Path::Normalized original(pair.substr(0, equals));
-                        const VFS::Path::Normalized replacement(pair.substr(equals + 1));
-                        if (replacement.value().empty())
-                            swaps.erase(std::string(original.value()));
-                        else
-                            swaps[std::string(original.value())] = replacement.value();
-                    }
-                    rest.remove_prefix(std::min(end + 1, rest.size()));
-                }
-            }
             return swaps;
         }
     }
@@ -1269,11 +1198,7 @@ namespace MWRender
     std::optional<DoorModelSwap> getDoorModelSwap(
         Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original)
     {
-        static const bool enabled = [] {
-            const char* value = std::getenv("OPENMW_DOOR_PORTAL_SWAP");
-            return value == nullptr || std::string_view(value) != "0";
-        }();
-        if (!enabled)
+        if (!Settings::game().mSeamlessDoorModelSwaps)
             return std::nullopt;
         static const std::map<std::string, std::string, std::less<>> swaps = makeDoorSwaps();
         static std::map<std::string, std::optional<DoorModelSwap>, std::less<>> cache;
@@ -1313,15 +1238,15 @@ namespace MWRender
             from.mBounds.center().y() - fitted.center().y(), from.mBounds.zMin() - fitted.zMin());
         local = local * osg::Matrix::translate(offset);
         result = DoorModelSwap{ replacementPath, local };
-        Log(Debug::Info) << "DoorPortal: drawing " << original.value() << " as " << replacementPath.value()
-                         << ", stretched " << scale;
+        Log(Debug::Verbose) << "DoorPortal: drawing " << original.value() << " as " << replacementPath.value()
+                            << ", stretched " << scale;
         return result;
     }
 
     namespace
     {
-        int findSwappedHandleEnd(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original,
-            const DoorShape& shape)
+        int findSwappedHandleEnd(
+            Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original, const DoorShape& shape)
         {
             const std::optional<DoorModelSwap> swap = getDoorModelSwap(sceneManager, original);
             if (!swap || !shape.mBounds.valid())
@@ -1351,19 +1276,6 @@ namespace MWRender
             node.removeChild(0u);
         }
         node.addChild(transform);
-    }
-
-    std::string describeDoorModel(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model)
-    {
-        const DoorShape& shape = getModelShape(sceneManager, model);
-        if (!shape.mBounds.valid())
-            return "invalid,,,,";
-        const osg::Vec3f size = shape.mBounds._max - shape.mBounds._min;
-        const float width = shape.mAlongX ? size.x() : size.y();
-        const float thickness = shape.mAlongX ? size.y() : size.x();
-        return std::to_string(width) + "," + std::to_string(size.z()) + "," + std::to_string(thickness) + ","
-            + std::to_string(shape.mHandleEnd) + "," + (shape.mHandleEnd != 0 ? "found" : "unknown") + ","
-            + std::to_string(shape.mLeafThickness) + "," + std::to_string(shape.mBackShare);
     }
 
     DoorSwing getDoorSwing(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door, const osg::Vec3f& point)
@@ -1601,8 +1513,7 @@ namespace MWRender
                 float bestDot = -2.f;
                 for (int turn = 0; turn < 4; ++turn)
                 {
-                    const osg::Matrix candidate
-                        = rotation * osg::Matrix::rotate(turn * osg::PI_2, osg::Vec3f(0, 0, 1));
+                    const osg::Matrix candidate = rotation * osg::Matrix::rotate(turn * osg::PI_2, osg::Vec3f(0, 0, 1));
                     const float dot = osg::Matrix::transform3x3(farDir, candidate) * nearDir;
                     if (dot > bestDot)
                     {
@@ -1613,20 +1524,15 @@ namespace MWRender
                 if (bestTurn != 0)
                 {
                     rotation = rotation * osg::Matrix::rotate(bestTurn * osg::PI_2, osg::Vec3f(0, 0, 1));
-                    Log(Debug::Info) << "DoorPortal: turning the far space by " << bestTurn * 90
-                                     << " degrees to match the doors' arrival spots";
+                    Log(Debug::Verbose) << "DoorPortal: turning the far space by " << bestTurn * 90
+                                        << " degrees to match the doors' arrival spots";
                 }
             }
 
             // Line up the doorways themselves (the gaps in the walls and the floors in front of them), not just the
-            // doors' leaves (OPENMW_DOOR_PORTAL_ALIGN=0 turns this off).
-            static const bool align = [] {
-                const char* value = std::getenv("OPENMW_DOOR_PORTAL_ALIGN");
-                return value == nullptr || std::string_view(value) != "0";
-            }();
+            // doors' leaves.
             osg::Vec3f nearPoint = nearAnchor;
             osg::Vec3f farPoint = farAnchor;
-            if (align)
             {
                 // Each door's own room is on the side away from where the other door puts the player.
                 const Doorway nearWay = findDoorway(
@@ -1647,8 +1553,8 @@ namespace MWRender
                     if (std::abs(angle) > osg::DegreesToRadians(1.f))
                     {
                         rotation = rotation * osg::Matrix::rotate(angle, osg::Vec3f(0, 0, 1));
-                        Log(Debug::Info) << "DoorPortal: turning the far space by " << osg::RadiansToDegrees(angle)
-                                         << " more degrees to line up the door leaves";
+                        Log(Debug::Verbose) << "DoorPortal: turning the far space by " << osg::RadiansToDegrees(angle)
+                                            << " more degrees to line up the door leaves";
                     }
                 }
                 if (nearWay.mFoundSides && farWay.mFoundSides)
@@ -1661,12 +1567,12 @@ namespace MWRender
                     nearPoint.z() = nearWay.mFloor;
                     farPoint.z() = farWay.mFloor;
                 }
-                Log(Debug::Info) << "DoorPortal: doorway here " << (nearWay.mFoundSides ? "" : "(no sides) ")
-                                 << nearWay.mSideShift << " off the door, floor "
-                                 << (nearWay.mFoundFloor ? "" : "(none) ") << nearWay.mFloor - nearAnchor.z()
-                                 << "; far " << (farWay.mFoundSides ? "" : "(no sides) ") << farWay.mSideShift
-                                 << ", floor " << (farWay.mFoundFloor ? "" : "(none) ")
-                                 << farWay.mFloor - farAnchor.z();
+                Log(Debug::Verbose) << "DoorPortal: doorway here " << (nearWay.mFoundSides ? "" : "(no sides) ")
+                                    << nearWay.mSideShift << " off the door, floor "
+                                    << (nearWay.mFoundFloor ? "" : "(none) ") << nearWay.mFloor - nearAnchor.z()
+                                    << "; far " << (farWay.mFoundSides ? "" : "(no sides) ") << farWay.mSideShift
+                                    << ", floor " << (farWay.mFoundFloor ? "" : "(none) ")
+                                    << farWay.mFloor - farAnchor.z();
             }
 
             mFarToNear = osg::Matrix::translate(-farPoint) * rotation * osg::Matrix::translate(nearPoint);
@@ -1699,8 +1605,7 @@ namespace MWRender
             }
             // Through the doorway is across the leaf as it stands shut; the arrival spots only say which way.
             {
-                const bool alongX
-                    = doorBounds.xMax() - doorBounds.xMin() >= doorBounds.yMax() - doorBounds.yMin();
+                const bool alongX = doorBounds.xMax() - doorBounds.xMin() >= doorBounds.yMax() - doorBounds.yMin();
                 osg::Vec3f width
                     = osg::Matrix::transform3x3(osg::Vec3f(alongX ? 1.f : 0.f, alongX ? 0.f : 1.f, 0.f), doorMatrix);
                 width.z() = 0.f;
@@ -1728,12 +1633,7 @@ namespace MWRender
             // that the far door's back face lies on the same plane: all that the far space shows with its door shut,
             // such as a frame around the leaf, is past the plane. Seen from the far space the plane is the same one,
             // so the view does not change when the player is carried over, and no slab between the doors belongs
-            // to neither space (OPENMW_DOOR_PORTAL_GLUE=0 keeps the doors' middles together instead).
-            static const bool glue = [] {
-                const char* value = std::getenv("OPENMW_DOOR_PORTAL_GLUE");
-                return value == nullptr || std::string_view(value) != "0";
-            }();
-            if (glue)
+            // to neither space.
             {
                 const float nearBack
                     = getLeafFaces(sceneManager, door, osg::Matrix(), mDoorwayCenter, mInwardNormal).second;
@@ -1743,24 +1643,9 @@ namespace MWRender
                 mDoorwayCenter += mInwardNormal * nearBack;
                 mDoorwayOuterFace -= nearBack;
                 mDoorwayInnerFace -= nearBack;
-                if (std::getenv("OPENMW_DOOR_PORTAL_PROFILE") != nullptr)
-                {
-                    const float height = doorBounds.zMax() - doorBounds.zMin();
-                    const osg::Matrix nearToFar = osg::Matrix::inverse(mFarToNear);
-                    const auto log = [&](const char* name, const PassageProfile& profile) {
-                        for (const PassageProfile::Row& row : profile.mRows)
-                            Log(Debug::Info) << "DoorPortal profile " << name << " " << row.mDepth << ": left "
-                                             << row.mLeft << " right " << row.mRight << " up " << row.mUp << " down "
-                                             << row.mDown;
-                    };
-                    Log(Debug::Info) << "DoorPortal profile: half width " << mDoorwayHalfWidth << ", height " << height;
-                    log("near", measurePassage(sceneManager, door, mDoorwayCenter, -mInwardNormal, mDoorwayHalfWidth, height));
-                    log("far", measurePassage(sceneManager, farDoor, mDoorwayCenter * nearToFar,
-                                   osg::Matrix::transform3x3(mInwardNormal, nearToFar), mDoorwayHalfWidth, height));
-                }
-                Log(Debug::Info) << "DoorPortal: doorway plane " << nearBack << " from the door's middle, far space moved "
-                                 << nearBack - farBack << " (door faces " << mDoorwayOuterFace << ", "
-                                 << mDoorwayInnerFace << ")";
+                Log(Debug::Verbose) << "DoorPortal: doorway plane " << nearBack
+                                    << " from the door's middle, far space moved " << nearBack - farBack
+                                    << " (door faces " << mDoorwayOuterFace << ", " << mDoorwayInnerFace << ")";
             }
         }
 
@@ -1775,11 +1660,9 @@ namespace MWRender
         const osg::Matrix nearToFarSpace = osg::Matrix::inverse(mFarToNear);
         osg::ref_ptr<osg::Group> nearWalls
             = collectWalls(sceneManager, door, mDoorwayCenter, 4.f * mDoorwayHalfWidth + 256.f);
-        // OPENMW_DOOR_PORTAL_LINING: how deep the lining between the two doorways is (0: none, the spaces meet at the
-        // plane and the wall's end is a flat face).
-        float liningDepth = std::getenv("OPENMW_DOOR_PORTAL_LINING") != nullptr
-            ? static_cast<float>(std::atof(std::getenv("OPENMW_DOOR_PORTAL_LINING")))
-            : 16.f;
+        // How deep the lining between the two doorways is (0: none, the spaces meet at the plane and the wall's end is
+        // a flat face).
+        float liningDepth = Settings::game().mSeamlessDoorLiningDepth;
         Contour nearOutline;
         Contour farOutline;
         osg::Vec3f liningAxis;
@@ -1792,15 +1675,16 @@ namespace MWRender
             for (const float hit : findBackdrop(*nearWalls, mDoorwayCenter, mInwardNormal, mDoorwayHalfWidth, height))
                 if (hit > -3.f && hit < 0.25f)
                     maskAt = std::min(maskAt, hit - 0.25f);
-            osg::ref_ptr<osg::Group> farWalls = collectWalls(
-                sceneManager, farDoor, mDoorwayCenter * nearToFarSpace, 4.f * mDoorwayHalfWidth + 256.f);
+            osg::ref_ptr<osg::Group> farWalls
+                = collectWalls(sceneManager, farDoor, mDoorwayCenter * nearToFarSpace, 4.f * mDoorwayHalfWidth + 256.f);
             const osg::Vec3f outward = osg::Matrix::transform3x3(-mInwardNormal, nearToFarSpace);
             for (const float hit :
                 findBackdrop(*farWalls, mDoorwayCenter * nearToFarSpace, outward, mDoorwayHalfWidth, height))
                 if (hit > -3.f && hit < 0.25f)
                     clipAt = std::max(clipAt, 0.25f - hit);
-            Log(Debug::Info) << "DoorPortal: the player's space ends " << maskAt << " from the doorway's plane, the far"
-                             << " space begins " << clipAt << " from it";
+            Log(Debug::Verbose) << "DoorPortal: the player's space ends " << maskAt
+                                << " from the doorway's plane, the far"
+                                << " space begins " << clipAt << " from it";
 
             // The two doorways' outlines for the lining between them, each traced just inside its own space (where
             // its walls are sure to be) and set at the plane its space ends at, so that the lining overlaps neither.
@@ -1812,8 +1696,8 @@ namespace MWRender
                 farOutline = traceContour(*farWalls, (mDoorwayCenter + mInwardNormal * 2.f) * nearToFarSpace, intoFar,
                     mDoorwayHalfWidth, height);
                 const std::size_t count = nearOutline.mPoints.size();
-                Log(Debug::Info) << "DoorPortal: doorway outlines: " << nearOutline.mHits << " and " << farOutline.mHits
-                                 << " of " << count << " points found";
+                Log(Debug::Verbose) << "DoorPortal: doorway outlines: " << nearOutline.mHits << " and "
+                                    << farOutline.mHits << " of " << count << " points found";
                 if (nearOutline.mHits < count / 2 || farOutline.mHits < count / 2)
                     liningDepth = 0.f;
                 liningAxis = mDoorwayCenter + osg::Vec3f(0, 0, 0.5f * height);
@@ -1870,9 +1754,7 @@ namespace MWRender
         // within a door's thickness behind the frame, the frame is doorway too; where the door stands against a
         // wall, the wall stays.
         constexpr float frameMargin = 16.f;
-        static const float behind = std::getenv("OPENMW_DOOR_PORTAL_BEHIND") != nullptr
-            ? static_cast<float>(std::atof(std::getenv("OPENMW_DOOR_PORTAL_BEHIND")))
-            : 32.f;
+        constexpr float behind = 32.f;
         const float nearDepth = std::max(0.f, mDoorwayInnerFace) + behind;
         osg::ref_ptr<osg::Geometry> frame = makeDoorwayRect(
             mDoorwayCenter, mInwardNormal, maskAt, mDoorwayHalfWidth + frameMargin, -8.f, doorTop + frameMargin);
@@ -1882,11 +1764,11 @@ namespace MWRender
 
         // The two spaces' doorways rarely have the same outline. The opening on to the far space is where both doors
         // would stand: the far door's shape, squashed onto the plane like this one's. What of this space's doorway
-        // lies outside it is the thickness of the wall, dark, not a view past the far building's wall from behind
-        // (OPENMW_DOOR_PORTAL_NOWALL: the whole doorway is the opening).
+        // lies outside it is the thickness of the wall, dark, not a view past the far building's wall from behind.
+        // With a lining, the whole doorway is the opening.
         osg::ref_ptr<osg::Node> opening;
         const osg::Vec3f lateral = osg::Vec3f(0, 0, 1) ^ mInwardNormal;
-        if (std::getenv("OPENMW_DOOR_PORTAL_NOWALL") == nullptr && liningDepth == 0.f)
+        if (liningDepth == 0.f)
         {
             try
             {
@@ -1914,11 +1796,10 @@ namespace MWRender
                     farShape->setCullingActive(false);
                     sceneManager.getInstance(farDoor.getClass().getCorrectedModel(farDoor), farShape);
                     opening = farShape;
-
                 }
                 else
-                    Log(Debug::Info) << "DoorPortal: the far door does not stand in this one's place (" << width
-                                     << " by " << height << " in common): no wall around the opening";
+                    Log(Debug::Verbose) << "DoorPortal: the far door does not stand in this one's place (" << width
+                                        << " by " << height << " in common): no wall around the opening";
             }
             catch (const std::exception& e)
             {
@@ -1939,11 +1820,9 @@ namespace MWRender
 
         // The eye in front of the doorway's plane: the doorway is the frame where the player's space is behind it
         // and hollow, and the door's shape where the player's space is behind it.
-        // OPENMW_DOOR_PORTAL_NOFRAME leaves the frame out (debug).
         osg::ref_ptr<osg::Group> front = new osg::Group;
         osg::ref_ptr<osg::Switch> frameSwitch = new osg::Switch;
         front->addChild(frameSwitch);
-        if (std::getenv("OPENMW_DOOR_PORTAL_NOFRAME") == nullptr)
         {
             osg::ref_ptr<osg::Group> framePasses = new osg::Group;
             addPass(framePasses, "Door Portal Frame",
@@ -1952,16 +1831,16 @@ namespace MWRender
                 makeMaskStateSet(RenderBin_PortalMaskNear, MaskDepth::Fail, 0), behindFrame);
             frameSwitch->addChild(framePasses, false);
         }
-        addPass(front, "Door Portal Door",
-            makeMaskStateSet(RenderBin_PortalMaskDoor, MaskDepth::Pass, sStencilWall), doorShape);
+        addPass(front, "Door Portal Door", makeMaskStateSet(RenderBin_PortalMaskDoor, MaskDepth::Pass, sStencilWall),
+            doorShape);
         addPass(front, "Door Portal Opening", makeOpeningStateSet(RenderBin_PortalMaskOpening, sStencilWall), opening);
         addPass(front, "Door Portal Cap", makeCapStateSet(false), frame);
 
         // The eye past it: the far space everywhere, over the player's space where that is seen back through the
         // door's shape.
         osg::ref_ptr<osg::Group> past = new osg::Group;
-        addPass(past, "Door Portal Screen",
-            makeMaskStateSet(RenderBin_PortalMaskFrame, MaskDepth::Always, sStencilFar), screen);
+        addPass(past, "Door Portal Screen", makeMaskStateSet(RenderBin_PortalMaskFrame, MaskDepth::Always, sStencilFar),
+            screen);
         addPass(past, "Door Portal Door Behind",
             makeMaskStateSet(RenderBin_PortalMaskDoor, MaskDepth::Always, sStencilBoth), doorShape);
         addPass(past, "Door Portal Screen Cap", makeCapStateSet(true), screen);
@@ -1972,16 +1851,15 @@ namespace MWRender
         osg::ref_ptr<osg::Switch> pastSwitch = new osg::Switch;
         pastSwitch->addChild(past, false);
         root->addChild(pastSwitch);
-        root->addCullCallback(new PortalModeCallback(mDoorwayCenter + mInwardNormal * maskAt, mInwardNormal, mDoorwayHalfWidth + frameMargin,
-            -32.f, doorTop + frameMargin, frontSwitch, pastSwitch, frameSwitch));
+        root->addCullCallback(new PortalModeCallback(mDoorwayCenter + mInwardNormal * maskAt, mInwardNormal,
+            mDoorwayHalfWidth + frameMargin, -32.f, doorTop + frameMargin, frontSwitch, pastSwitch, frameSwitch));
 
         addPass(root, "Door Portal Background", makeBackgroundStateSet(sStencilFar), screen)
             ->addCullCallback(mLookCallback);
         addPass(root, "Door Portal Wall", makeBackgroundStateSet(sStencilWall), makeScreenQuad(true));
         // Where this side's doorway is larger than the far one, what is seen there is the end of this side's own
         // wall. No model has that face: it is made here, in the doorway's plane, with the texture of the wall beside
-        // the door, lit as this space is (OPENMW_DOOR_PORTAL_NOWALLFACE: left dark).
-        if (std::getenv("OPENMW_DOOR_PORTAL_NOWALLFACE") == nullptr)
+        // the door, lit as this space is.
         {
             std::vector<osg::ref_ptr<osg::StateSet>> look;
             const osg::Vec3f mid = mDoorwayCenter + osg::Vec3f(0, 0, 0.5f * doorTop) - mInwardNormal * 48.f;
@@ -2026,14 +1904,14 @@ namespace MWRender
                     osg::ref_ptr<osg::Group> lit = new osg::Group;
                     lit->addCullCallback(new SceneUtil::LightListCallback);
                     lit->addChild(half);
-                    osg::Group* pass = addPass(root, far ? "Door Portal Far Lining" : "Door Portal Lining",
-                        makeLiningStateSet(), lit);
+                    osg::Group* pass = addPass(
+                        root, far ? "Door Portal Far Lining" : "Door Portal Lining", makeLiningStateSet(), lit);
                     if (far)
                         pass->addCullCallback(mLookCallback);
                 };
                 addHalf(nearOutline, middle, look, floorLook, false);
                 addHalf(middle, farOutline, farLook, farFloorLook, true);
-                Log(Debug::Info) << "DoorPortal: lining " << liningDepth << " deep between the doorways";
+                Log(Debug::Verbose) << "DoorPortal: lining " << liningDepth << " deep between the doorways";
             }
             else if (!look.empty())
             {
@@ -2043,11 +1921,11 @@ namespace MWRender
                 face = wrapLook(face, look);
                 addPass(root, "Door Portal Wall Face", makeWallFaceStateSet(), face)
                     ->addCullCallback(new SceneUtil::LightListCallback);
-                Log(Debug::Info) << "DoorPortal: wall face drawn like the wall beside the door (" << look.size()
-                                 << " state sets)";
+                Log(Debug::Verbose) << "DoorPortal: wall face drawn like the wall beside the door (" << look.size()
+                                    << " state sets)";
             }
             else
-                Log(Debug::Info) << "DoorPortal: no wall beside the door to take a texture from";
+                Log(Debug::Verbose) << "DoorPortal: no wall beside the door to take a texture from";
         }
         // Where the player's space is seen back through the door's shape it stays as drawn, depth too: all the far
         // space has that way is on the wrong side of the doorway's plane, and clipped.
@@ -2113,8 +1991,8 @@ namespace MWRender
                         wrapDoorModel(*transform, swap->mLocal);
                     if (ptr.getType() == ESM::Light::sRecordId)
                     {
-                        SceneUtil::addLight(transform, SceneUtil::LightCommon(*ptr.get<ESM::Light>()->mBase),
-                            Mask_Lighting, exterior);
+                        SceneUtil::addLight(
+                            transform, SceneUtil::LightCommon(*ptr.get<ESM::Light>()->mBase), Mask_Lighting, exterior);
                         ++lightCount;
                     }
                 }
@@ -2216,15 +2094,12 @@ namespace MWRender
                 farObjects.push_back(child);
         }
         const osg::Matrix nearToFar = osg::Matrix::inverse(mFarToNear);
-        const osg::Plane clipPlane(
-            osg::Matrix::transform3x3(mInwardNormal, nearToFar),
+        const osg::Plane clipPlane(osg::Matrix::transform3x3(mInwardNormal, nearToFar),
             (mDoorwayCenter + mInwardNormal * (clipAt + mTunnelDepth)) * nearToFar);
         // Not plane 0, which the water's reflection uses.
         osg::ref_ptr<osg::ClipNode> clip = new osg::ClipNode;
         clip->addClipPlane(new osg::ClipPlane(1, clipPlane));
-        // OPENMW_DOOR_PORTAL_NOCLIP leaves the far space unclipped (debug).
-        static const bool noClip = std::getenv("OPENMW_DOOR_PORTAL_NOCLIP") != nullptr;
-        clip->setLocalStateSetModes(noClip ? osg::StateAttribute::OFF : osg::StateAttribute::ON);
+        clip->setLocalStateSetModes(osg::StateAttribute::ON);
         clip->setCullingActive(false);
         for (const osg::ref_ptr<osg::Node>& object : farObjects)
         {
@@ -2232,8 +2107,7 @@ namespace MWRender
             clip->addChild(object);
         }
         farSpace->addChild(clip);
-        // OPENMW_DOOR_PORTAL_NOBACKS: no dark backs of the far space's walls (debug).
-        if (std::getenv("OPENMW_DOOR_PORTAL_NOBACKS") == nullptr)
+        // Dark backs of the far space's walls.
         {
             osg::ref_ptr<osg::MatrixTransform> backs = new osg::MatrixTransform(mFarToNear);
             backs->setName("Door Portal Far Space Backs");
@@ -2247,9 +2121,6 @@ namespace MWRender
             backs->addChild(again);
             root->addChild(backs);
         }
-        // OPENMW_DOOR_PORTAL_NOFAR draws nothing of the far space (debug: with BGDEBUG, shows the mask).
-        if (std::getenv("OPENMW_DOOR_PORTAL_NOFAR") != nullptr)
-            farSpace->setNodeMask(0u);
 
         mParent->addChild(root);
         mRoot = root;
@@ -2258,11 +2129,12 @@ namespace MWRender
         mDestination = &destination;
         setOpen(false);
 
-        Log(Debug::Info) << "DoorPortal: showing " << destination.getCell()->getDisplayName() << " (" << farCells.size()
-                         << " cells, " << objectCount << " objects, " << lightCount << " lights, " << actorCount << " actors, " << landCount
-                         << " pieces of land) through door " << door.getCellRef().getRefId() << " at "
-                         << door.getRefData().getPosition().asVec3() << ", far door " << farDoor.getCellRef().getRefId()
-                         << " at " << farDoor.getCellRef().getPosition().asVec3();
+        Log(Debug::Verbose) << "DoorPortal: showing " << destination.getCell()->getDisplayName() << " ("
+                            << farCells.size() << " cells, " << objectCount << " objects, " << lightCount << " lights, "
+                            << actorCount << " actors, " << landCount << " pieces of land) through door "
+                            << door.getCellRef().getRefId() << " at " << door.getRefData().getPosition().asVec3()
+                            << ", far door " << farDoor.getCellRef().getRefId() << " at "
+                            << farDoor.getCellRef().getPosition().asVec3();
         return true;
     }
 }

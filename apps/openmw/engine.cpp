@@ -99,11 +99,6 @@
 
 #include "profile.hpp"
 
-namespace MWWorld
-{
-    int takeDoorPortalCaptureRequest();
-}
-
 namespace
 {
     void checkSDLError(int ret)
@@ -526,13 +521,6 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
                 if (!paused && player.getClass().getCreatureStats(player).isDead())
                     mStateManager->endGame();
             }
-        }
-
-        // Door portal debugging: the frames around a walk-through, as drawn.
-        if (const int frames = MWWorld::takeDoorPortalCaptureRequest(); frames > 0)
-        {
-            mScreenCaptureHandler->setFramesToCapture(frames);
-            mScreenCaptureHandler->captureNextFrame(*mViewer);
         }
 
         // update physics

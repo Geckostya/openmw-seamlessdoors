@@ -76,6 +76,7 @@
 #include "actorspaths.hpp"
 #include "camera.hpp"
 #include "characterpreview.hpp"
+#include "doorportal.hpp"
 #include "effectmanager.hpp"
 #include "fogmanager.hpp"
 #include "groundcover.hpp"
@@ -91,7 +92,6 @@
 #include "terrainstorage.hpp"
 #include "util.hpp"
 #include "vismask.hpp"
-#include "doorportal.hpp"
 #include "water.hpp"
 
 namespace
@@ -657,10 +657,7 @@ namespace MWRender
         const auto outdoors = [](const MWWorld::CellStore* cell) {
             return cell != nullptr && (cell->getCell()->isExterior() || cell->getCell()->isQuasiExterior());
         };
-        static const bool skyOff = getenv("OPENMW_DOOR_PORTAL_SKY") != nullptr
-            && std::string_view(getenv("OPENMW_DOOR_PORTAL_SKY")) == "0";
-        setDoorPortalSky(
-            !skyOff && mDoorPortal->isActive() && outdoors(destination) && !outdoors(door.getCell()));
+        setDoorPortalSky(mDoorPortal->isActive() && outdoors(destination) && !outdoors(door.getCell()));
     }
 
     void RenderingManager::setDoorPortalOpen(bool open)
@@ -703,8 +700,8 @@ namespace MWRender
         look.mFogEnd = fog.getFogEnd(false);
         // Where a room has nothing to show in the doorway (past the end of its walls), it is dark, like the shadow
         // in the thickness of a wall.
-        look.mBackground = osg::Vec4f(
-            osg::Vec3f(look.mFogColor.x(), look.mFogColor.y(), look.mFogColor.z()) * 0.15f, 1.f);
+        look.mBackground
+            = osg::Vec4f(osg::Vec3f(look.mFogColor.x(), look.mFogColor.y(), look.mFogColor.z()) * 0.15f, 1.f);
         return look;
     }
 

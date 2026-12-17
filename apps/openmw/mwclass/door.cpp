@@ -8,8 +8,8 @@
 
 #include <components/esm3/doorstate.hpp>
 #include <components/esm3/loaddoor.hpp>
-#include <components/resource/resourcesystem.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/resource/resourcesystem.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -66,8 +66,8 @@ namespace MWClass
             // Seamless doors whose leaf is a single face are drawn as a two-sided door fitted into their place.
             std::optional<MWRender::DoorModelSwap> swap;
             if (ptr.getCellRef().getTeleport() && MWBase::Environment::get().getWorld()->isSeamlessDoor(ptr))
-                swap = MWRender::getDoorModelSwap(*MWBase::Environment::get().getResourceSystem()->getSceneManager(),
-                    VFS::Path::Normalized(model));
+                swap = MWRender::getDoorModelSwap(
+                    *MWBase::Environment::get().getResourceSystem()->getSceneManager(), VFS::Path::Normalized(model));
             renderingInterface.getObjects().insertModel(ptr, swap ? std::string(swap->mModel.value()) : model);
             if (swap)
                 MWRender::wrapDoorModel(*ptr.getRefData().getBaseNode(), swap->mLocal);
@@ -218,8 +218,7 @@ namespace MWClass
                 const auto doorState = getDoorState(ptr);
                 bool opening = true;
                 // Seamless doors may turn either way.
-                float doorRot
-                    = std::abs(ptr.getRefData().getPosition().rot[2] - ptr.getCellRef().getPosition().rot[2]);
+                float doorRot = std::abs(ptr.getRefData().getPosition().rot[2] - ptr.getCellRef().getPosition().rot[2]);
                 if (doorState == MWWorld::DoorState::Opening)
                     opening = false;
                 if (doorState == MWWorld::DoorState::Idle && doorRot != 0)

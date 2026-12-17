@@ -169,9 +169,10 @@ namespace MWRender
         void removeCell(const MWWorld::CellStore* store);
 
         /// Show the space behind the load door @a door through its doorway (prototype, see DoorPortal): @a destination
-        /// is the cell it leads to, @a farCells the cells to draw. An empty door or a null destination hides the portal.
-        void setDoorPortal(
-            const MWWorld::Ptr& door, MWWorld::CellStore* destination, const std::vector<MWWorld::CellStore*>& farCells);
+        /// is the cell it leads to, @a farCells the cells to draw. An empty door or a null destination hides the
+        /// portal.
+        void setDoorPortal(const MWWorld::Ptr& door, MWWorld::CellStore* destination,
+            const std::vector<MWWorld::CellStore*>& farCells);
         void setDoorPortalOpen(bool open);
         void showDoorPortalFarDoor(bool show);
         void setDoorPortalLook(const DoorPortalLook& look);

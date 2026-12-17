@@ -75,18 +75,17 @@ namespace MWRender
         osg::Matrix mLocal;
     };
 
-    /// The swap for door model @a original, if there is one (OPENMW_DOOR_PORTAL_SWAP=0 turns them all off).
+    /// The swap for door model @a original, if there is one (none unless the "seamless door model swaps" setting is
+    /// on).
     std::optional<DoorModelSwap> getDoorModelSwap(
         Resource::SceneManager& sceneManager, const VFS::Path::Normalized& original);
 
     /// Moves what was put under @a node into a transform by @a local.
     void wrapDoorModel(osg::Group& node, const osg::Matrix& local);
 
-    /// "width,height,thickness,handle end,found|unknown" of a door model, for listing doors.
-    std::string describeDoorModel(Resource::SceneManager& sceneManager, const VFS::Path::Normalized& model);
-
     /// The swing that, from shut, brings @a door's leaf towards @a point.
-    DoorSwing getDoorSwing(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door, const osg::Vec3f& point);
+    DoorSwing getDoorSwing(
+        Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door, const osg::Vec3f& point);
 
     /// The swing @a door, standing open (as from a saved game), was opened with, if any.
     std::optional<DoorSwing> findDoorSwing(Resource::SceneManager& sceneManager, const MWWorld::ConstPtr& door);
@@ -129,8 +128,8 @@ namespace MWRender
         /// Show the space behind the load door @a door: @a destination is the cell it leads to, @a farCells the cells
         /// to draw (the destination itself, or the exterior cells around the far door). Rebuilds only when the door or
         /// the destination changes.
-        void set(
-            const MWWorld::Ptr& door, MWWorld::CellStore* destination, const std::vector<MWWorld::CellStore*>& farCells);
+        void set(const MWWorld::Ptr& door, MWWorld::CellStore* destination,
+            const std::vector<MWWorld::CellStore*>& farCells);
 
         void clear();
 

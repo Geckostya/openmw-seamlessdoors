@@ -1513,8 +1513,7 @@ namespace MWWorld
         float minRot = std::min(shutRot, openRot);
         float maxRot = std::max(shutRot, openRot);
 
-        float diff
-            = sign * duration * osg::DegreesToRadians(90.f) * (state == MWWorld::DoorState::Opening ? 1 : -1);
+        float diff = sign * duration * osg::DegreesToRadians(90.f) * (state == MWWorld::DoorState::Opening ? 1 : -1);
         float targetRot = std::clamp(oldRot.z() + diff, minRot, maxRot);
         turnDoorTo(door, targetRot);
 
@@ -2453,12 +2452,8 @@ namespace MWWorld
 
     bool World::isSeamlessDoor(const MWWorld::ConstPtr& door) const
     {
-        // OPENMW_DOOR_PORTAL=0 turns the prototype off.
-        static const bool enabled = [] {
-            const char* value = std::getenv("OPENMW_DOOR_PORTAL");
-            return value == nullptr || std::string_view(value) != "0";
-        }();
-        if (!enabled || door.getType() != ESM::Door::sRecordId || !door.getCellRef().getTeleport())
+        if (!Settings::game().mSeamlessDoors || door.getType() != ESM::Door::sRecordId
+            || !door.getCellRef().getTeleport())
             return false;
         if (mWorldModel.findCell(door.getCellRef().getDestCell(), false) == nullptr)
             return false;
@@ -2494,7 +2489,8 @@ namespace MWWorld
     bool World::stepDoorTurn(const Ptr& door, DoorState state, float duration, const osg::Vec3f& towards)
     {
         if (state == DoorState::Opening && isDoorShut(door))
-            mDoorSwings[door] = MWRender::getDoorSwing(*mRendering->getResourceSystem()->getSceneManager(), door, towards);
+            mDoorSwings[door]
+                = MWRender::getDoorSwing(*mRendering->getResourceSystem()->getSceneManager(), door, towards);
         if (state == DoorState::Idle)
             return true;
         return rotateDoor(door, state, duration);
@@ -2509,7 +2505,8 @@ namespace MWWorld
             const float shutRot = door.getCellRef().getPosition().rot[2];
             if (door.getRefData().getPosition().rot[2] == shutRot)
                 continue;
-            const bool active = door.getRefData().getBaseNode() != nullptr && mWorldScene->isCellActive(*door.getCell());
+            const bool active
+                = door.getRefData().getBaseNode() != nullptr && mWorldScene->isCellActive(*door.getCell());
             if (!active)
             {
                 setDoorOpenAt(door, false, osg::Vec3f());

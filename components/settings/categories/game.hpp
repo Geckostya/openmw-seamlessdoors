@@ -75,6 +75,12 @@ namespace Settings
             "actor collision shape type" };
         SettingValue<bool> mPlayerMovementIgnoresAnimation{ mIndex, "Game", "player movement ignores animation" };
         SettingValue<bool> mTerrainObstructsFocus{ mIndex, "Game", "terrain obstructs focus" };
+        SettingValue<bool> mSeamlessDoors{ mIndex, "Game", "seamless doors" };
+        SettingValue<bool> mSeamlessDoorModelSwaps{ mIndex, "Game", "seamless door model swaps" };
+        SettingValue<float> mSeamlessDoorLiningDepth{ mIndex, "Game", "seamless door lining depth",
+            makeClampSanitizerFloat(0, 128) };
+        SettingValue<float> mSeamlessDoorLiningShade{ mIndex, "Game", "seamless door lining shade",
+            makeClampSanitizerFloat(0, 1) };
     };
 }
 
