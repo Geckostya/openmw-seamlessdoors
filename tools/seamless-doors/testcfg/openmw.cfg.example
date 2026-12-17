@@ -1,0 +1,10 @@
+# Copy to openmw.cfg and set the data path to your Morrowind installation. Also add the fallback= lines that
+# openmw-iniimporter writes from your Morrowind.ini (or copy them from your own openmw.cfg): the game needs them.
+encoding=win1252
+data="<Morrowind folder>/Data Files"
+fallback-archive=Morrowind.bsa
+fallback-archive=Tribunal.bsa
+fallback-archive=Bloodmoon.bsa
+content=Morrowind.esm
+content=Tribunal.esm
+content=Bloodmoon.esm

@@ -1,0 +1,2 @@
+player->position -12565 -70040 430 90
+tcl

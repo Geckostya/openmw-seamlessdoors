@@ -140,6 +140,14 @@ Build it like OpenMW itself: see the [OpenMW build instructions](https://wiki.op
 Check out the `seamless-door-portal` branch. Most of the code is in `apps/openmw/mwrender/doorportal.cpp` and
 `apps/openmw/mwworld/scene.cpp`.
 
+## Test scripts
+
+The Windows scripts used to test this (starting the game at a door, walking through on their own, saving frames
+and contact sheets, on a hidden desktop) are in [`tools/seamless-doors`](tools/seamless-doors/README.md). They
+drive the game through debug environment variables that exist only on the
+[`seamless-door-portal-debug`](https://github.com/Geckostya/openmw-seamlessdoors/tree/seamless-door-portal-debug)
+branch: the same work before those were removed.
+
 ## Credits
 
 Some ideas come from [SeamlessSkyrim](https://github.com/OneManMonkeySquad/SeamlessSkyrim): drawing only the near
